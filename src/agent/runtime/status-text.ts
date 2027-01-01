@@ -1,3 +1,4 @@
+import { L } from "../../i18n";
 import { isVoiceInteractionMode, settings, type MouseSpeed } from "../../llm/providers";
 import { realtimeLiveActive } from "../live/state";
 import { isMcpToolName } from "../tools/mcp";
@@ -69,8 +70,14 @@ export function buildAbnormalDisconnectNotice(errOrMsg: unknown): {
     low.includes("额度")
   ) {
     return {
-      spoken: "当前模型额度或限流已到上限，任务先停在这儿，换个模型或稍后再继续。",
-      visual: "模型额度已达上限，任务已暂停（可切换模型或稍后继续）",
+      spoken: L(
+        "当前模型额度或限流已到上限，任务先停在这儿，换个模型或稍后再继续。",
+        "The model quota or rate limit was reached. Pausing here—switch models or retry later.",
+      ),
+      visual: L(
+        "模型额度已达上限，任务已暂停（可切换模型或稍后继续）",
+        "Model quota reached. Task paused (switch models or retry later).",
+      ),
     };
   }
   if (
@@ -87,8 +94,14 @@ export function buildAbnormalDisconnectNotice(errOrMsg: unknown): {
     low.includes("超时")
   ) {
     return {
-      spoken: "网络突然断开了，任务先停在这儿，检查网络或代理设置后随时让我继续。",
-      visual: "网络连接异常断开，任务已暂停（可在设置 → 系统 → 网络与代理中排查）",
+      spoken: L(
+        "网络突然断开了，任务先停在这儿，检查网络或代理设置后随时让我继续。",
+        "The network disconnected. Pausing here—check your connection or proxy settings and resume anytime.",
+      ),
+      visual: L(
+        "网络连接异常断开，任务已暂停（可在设置 → 系统 → 网络与代理中排查）",
+        "Network disconnected. Task paused (check Settings → System → Network & Proxy).",
+      ),
     };
   }
   if (
@@ -102,20 +115,37 @@ export function buildAbnormalDisconnectNotice(errOrMsg: unknown): {
     low.includes("密钥")
   ) {
     return {
-      spoken: "模型授权或密钥校验没通过，任务先停在这儿，去设置里确认一下就行。",
-      visual: "模型授权或密钥异常，任务已暂停（请前往 Agent 设置检查）",
+      spoken: L(
+        "模型授权或密钥校验没通过，任务先停在这儿，去设置里确认一下就行。",
+        "Model authorization or API key check failed. Pausing here—please verify it in Settings.",
+      ),
+      visual: L(
+        "模型授权或密钥异常，任务已暂停（请前往 Agent 设置检查）",
+        "Model auth or API key error. Task paused (check Agent Settings).",
+      ),
     };
   }
   if (low.includes("语音流") || low.includes("语音启动") || low.includes("audio")) {
     return {
-      spoken: "本地语音流异常断开了，我先帮你暂停，重新连上就能继续。",
-      visual: "本地语音流异常断开，请重新开启对话",
+      spoken: L(
+        "本地语音流异常断开了，我先帮你暂停，重新连上就能继续。",
+        "The local audio stream disconnected. Pausing for now—reconnect to continue.",
+      ),
+      visual: L(
+        "本地语音流异常断开，请重新开启对话",
+        "Local audio stream disconnected. Please restart the session.",
+      ),
     };
   }
   const shortDetail = raw.replace(/\s+/g, " ").trim().slice(0, 60);
   return {
-    spoken: "刚才连接或模型出了点异常，任务先停在这儿，稍后可以让我继续。",
-    visual: shortDetail ? `异常断开：${shortDetail}` : "遇到异常已暂停，请稍后重试",
+    spoken: L(
+      "刚才连接或模型出了点异常，任务先停在这儿，稍后可以让我继续。",
+      "Hit a connection or model error. Pausing here—try resuming in a moment.",
+    ),
+    visual: shortDetail
+      ? L(`异常断开：${shortDetail}`, `Disconnected: ${shortDetail}`)
+      : L("遇到异常已暂停，请稍后重试", "Paused due to an error. Please retry."),
   };
 }
 
@@ -123,56 +153,56 @@ export function buildAbnormalDisconnectNotice(errOrMsg: unknown): {
 export function friendlyToolStatus(name: string): string {
   switch (name) {
     case "capture_screen":
-      return "查看屏幕…";
+      return L("查看屏幕…", "Viewing screen…");
     case "mouse_click":
-      return "点击目标…";
+      return L("点击目标…", "Clicking…");
     case "mouse_move":
-      return "移动光标…";
+      return L("移动光标…", "Moving pointer…");
     case "mouse_drag":
-      return "拖拽中…";
+      return L("拖拽中…", "Dragging…");
     case "mouse_sketch":
-      return "画板勾勒…";
+      return L("画板勾勒…", "Sketching…");
     case "mouse_scroll":
-      return "滚动页面…";
+      return L("滚动页面…", "Scrolling…");
     case "screen_sweep_sample":
-      return "连贯扫图…";
+      return L("连贯扫图…", "Scanning screen…");
     case "keyboard_type":
-      return "输入文字…";
+      return L("输入文字…", "Typing…");
     case "keyboard_hotkey":
-      return "按下快捷键…";
+      return L("按下快捷键…", "Pressing shortcut…");
     case "open_app":
     case "open_url":
     case "open_path":
-      return "打开中…";
+      return L("打开中…", "Opening…");
     case "web_search":
     case "web_fetch":
-      return "联网查找…";
+      return L("联网查找…", "Searching web…");
     case "annotate_screen":
-      return "屏幕标注…";
+      return L("屏幕标注…", "Annotating…");
     case "clipboard_read":
     case "clipboard_write":
-      return "处理剪贴板…";
+      return L("处理剪贴板…", "Clipboard…");
     case "update_plan":
-      return "更新计划…";
+      return L("更新计划…", "Updating plan…");
     case "enable_toolset":
-      return "展开工具…";
+      return L("展开工具…", "Loading tools…");
     case "load_skill":
-      return "加载技能…";
+      return L("加载技能…", "Loading skill…");
     case "logs_query":
-      return "查询诊断日志…";
+      return L("查询诊断日志…", "Checking logs…");
     case "wait":
-      return "稍候…";
+      return L("稍候…", "Waiting…");
     case "wait_for_speech":
-      return "等播报说完…";
+      return L("等播报说完…", "Finishing speech…");
     case "end_voice_session":
-      return "结束对话…";
+      return L("结束对话…", "Ending session…");
     case "run_shell":
-      return "处理中…";
+      return L("处理中…", "Running…");
     default:
-      if (name.startsWith("memory_")) return "整理记忆…";
-      if (name.startsWith("kb_")) return "查阅知识库…";
-      if (name.startsWith("mcp__")) return "调用扩展工具…";
-      return "执行操作…";
+      if (name.startsWith("memory_")) return L("整理记忆…", "Updating memory…");
+      if (name.startsWith("kb_")) return L("查阅知识库…", "Reading knowledge…");
+      if (name.startsWith("mcp__")) return L("调用扩展工具…", "Calling MCP tool…");
+      return L("执行操作…", "Working…");
   }
 }
 

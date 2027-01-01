@@ -44,12 +44,15 @@ export function createOfflinePacksSection(
     const isReady = () => st().status === "ready";
     const isError = () => st().status === "error";
     const isIndeterminate = () =>
-      isDownloading() && (st().progress <= 0 || st().currentFile.startsWith("正在"));
+      isDownloading() &&
+      (st().progress <= 0 ||
+        st().currentFile.startsWith("正在") ||
+        st().currentFile.endsWith("…"));
 
     const detailLine = () => {
       const s = st();
       if (s.status === "downloading") {
-        if (s.currentFile.startsWith("正在")) return s.currentFile;
+        if (s.currentFile.startsWith("正在") || s.currentFile.endsWith("…")) return s.currentFile;
         return (
           [formatSpeed(s.speedBytesPerSec), s.sourceLabel].filter(Boolean).join(" · ") ||
           L("正在拉取模型文件…", "Fetching model files…")
@@ -274,7 +277,7 @@ export function createOfflinePacksSection(
           state: () =>
             voiceStatus().asrFast ?? {
               id: "asr_fast",
-              name: "极速流式识别",
+              name: L("极速流式识别", "Fast Streaming ASR"),
               status: "not_downloaded",
               downloadedBytes: 0,
               totalBytes: 239_315_000,

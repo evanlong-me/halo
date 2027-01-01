@@ -1,3 +1,4 @@
+import { L } from "../../i18n";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "../cursor/status";
 import { isMcpToolName } from "../tools/mcp";
 import { playSfx } from "../voice/sfx";
@@ -22,7 +23,7 @@ export function assessToolRisk(
     if (command && HIGH_RISK_SHELL_RE.test(command)) {
       return {
         requiresConfirmation: true,
-        title: "高风险终端命令，确认执行？",
+        title: L("高风险终端命令，确认执行？", "Confirm high-risk shell command?"),
         detail: command.slice(0, 120),
       };
     }
@@ -33,7 +34,10 @@ export function assessToolRisk(
     if (HIGH_RISK_MCP_TOOL_RE.test(rawTool)) {
       return {
         requiresConfirmation: true,
-        title: `外部扩展敏感操作 (${rawTool})，确认执行？`,
+        title: L(
+          `外部扩展敏感操作 (${rawTool})，确认执行？`,
+          `Confirm sensitive MCP action (${rawTool})?`,
+        ),
         detail: JSON.stringify(args).slice(0, 120),
       };
     }
@@ -58,10 +62,10 @@ export async function requestActionConfirmation(
   if (signalRef?.aborted) return false;
   const id = nextId("guard");
   pendingActionGuard.set({ id, toolName, title, detail });
-  agentStatusText.set("等待确认关键操作…");
+  agentStatusText.set(L("等待确认关键操作…", "Waiting for action confirmation…"));
   setCursorActivity({
     id: "action_guard",
-    label: "等待确认…",
+    label: L("等待确认…", "Awaiting confirmation…"),
     mode: "spinner",
     priority: CURSOR_PRIORITY.ACTION_GUARD,
     isWork: true,

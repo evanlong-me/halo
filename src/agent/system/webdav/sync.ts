@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { L } from "../../../i18n";
 import {
   DEFAULT_WEBDAV_CONFIG,
   onSettingsPersisted,
@@ -58,7 +59,7 @@ export async function runWebDavConnectionTest(opts?: {
 }): Promise<WebDavTestResult> {
   const cfg = getEffectiveConfig();
   const password = opts?.password ?? webdavPassword();
-  setState("testing", { ok: true, text: "正在测试 WebDAV 连接…" });
+  setState("testing", { ok: true, text: L("正在测试 WebDAV 连接…", "Testing WebDAV connection…") });
   try {
     const res = await testWebDavConnection(cfg, password, opts?.transport ?? defaultWebDavTransport);
     setState("idle", { ok: res.ok, text: res.message });
@@ -90,21 +91,21 @@ export async function pushConfigToWebDav(opts?: {
   silent?: boolean;
 }): Promise<WebDavSyncResult> {
   if (activeOp) {
-    return { ok: false, action: "noop", message: "正在执行同步操作，请稍候" };
+    return { ok: false, action: "noop", message: L("正在执行同步操作，请稍候", "Sync already in progress — please wait") };
   }
   const cfg = getEffectiveConfig();
   const password = opts?.password ?? webdavPassword();
   const action = opts?.action ?? "push";
   const validation = validateWebDavConfig(cfg, password);
   if (!validation.ok) {
-    const message = validation.error || "WebDAV 配置不完整";
+    const message = validation.error || L("WebDAV 配置不完整", "WebDAV configuration incomplete");
     if (!opts?.silent) setState("idle", { ok: false, text: message });
     return { ok: false, action: "noop", message };
   }
 
   const run = (async (): Promise<WebDavSyncResult> => {
     if (!opts?.silent) {
-      setState("pushing", { ok: true, text: "正在上传配置到 WebDAV…" });
+      setState("pushing", { ok: true, text: L("正在上传配置到 WebDAV…", "Uploading config to WebDAV…") });
     } else {
       setState("syncing", webdavSyncState().notice);
     }
@@ -124,12 +125,12 @@ export async function pushConfigToWebDav(opts?: {
         lastSyncError: "",
       });
       const message = cfg.includeSecrets
-        ? "已上传配置到云端（含密钥）"
-        : "已上传配置到云端（已脱敏）";
+        ? L("已上传配置到云端（含密钥）", "Uploaded config to cloud (with keys)")
+        : L("已上传配置到云端（已脱敏）", "Uploaded config to cloud (secrets redacted)");
       if (!opts?.silent) {
         setState("idle", { ok: true, text: message });
       } else {
-        setState("idle", { ok: true, text: "已自动同步到云端" });
+        setState("idle", { ok: true, text: L("已自动同步到云端", "Auto-synced to cloud") });
       }
       logEvent({
         level: "info",
@@ -142,7 +143,7 @@ export async function pushConfigToWebDav(opts?: {
       return { ok: true, action: "push", revision: snapshot.revision, message };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      const message = `上传失败：${reason}`;
+      const message = L(`上传失败：${reason}`, `Upload failed: ${reason}`);
       setWebDavConfig({ lastSyncError: reason });
       setState("idle", { ok: false, text: message });
       logEvent({
@@ -172,28 +173,31 @@ export async function pullConfigFromWebDav(opts?: {
   silent?: boolean;
 }): Promise<WebDavSyncResult> {
   if (activeOp) {
-    return { ok: false, action: "noop", message: "正在执行同步操作，请稍候" };
+    return { ok: false, action: "noop", message: L("正在执行同步操作，请稍候", "Sync already in progress — please wait") };
   }
   const cfg = getEffectiveConfig();
   const password = opts?.password ?? webdavPassword();
   const action = opts?.action ?? "pull";
   const validation = validateWebDavConfig(cfg, password);
   if (!validation.ok) {
-    const message = validation.error || "WebDAV 配置不完整";
+    const message = validation.error || L("WebDAV 配置不完整", "WebDAV configuration incomplete");
     if (!opts?.silent) setState("idle", { ok: false, text: message });
     return { ok: false, action: "noop", message };
   }
 
   const run = (async (): Promise<WebDavSyncResult> => {
     if (!opts?.silent) {
-      setState("pulling", { ok: true, text: "正在从 WebDAV 拉取配置…" });
+      setState("pulling", { ok: true, text: L("正在从 WebDAV 拉取配置…", "Pulling config from WebDAV…") });
     } else {
       setState("syncing", webdavSyncState().notice);
     }
     try {
       const remote = await webdavGetJson(cfg, password, opts?.transport ?? defaultWebDavTransport);
       if (!remote.found) {
-        const message = "云端尚无配置备份，请先上传本地配置";
+        const message = L(
+          "云端尚无配置备份，请先上传本地配置",
+          "No remote backup found yet — push local config first",
+        );
         setState("idle", { ok: false, text: message });
         return { ok: false, action: "noop", message };
       }
@@ -225,8 +229,13 @@ export async function pullConfigFromWebDav(opts?: {
         lastSyncRevision: effectiveRevision,
         lastSyncError: "",
       });
-      const secretNote = payload.includesSecrets ? "" : "（云端未含密钥，已保留本机密钥）";
-      const message = `已拉取并应用：${appliedSections.join("、")}${secretNote}`;
+      const secretNote = payload.includesSecrets
+        ? ""
+        : L("（云端未含密钥，已保留本机密钥）", " (local keys preserved)");
+      const message = L(
+        `已拉取并应用：${appliedSections.join("、")}${secretNote}`,
+        `Pulled and applied: ${appliedSections.join(", ")}${secretNote}`,
+      );
       setState("idle", { ok: true, text: message });
       logEvent({
         level: "info",
@@ -239,7 +248,7 @@ export async function pullConfigFromWebDav(opts?: {
       return { ok: true, action: "pull", revision: effectiveRevision, appliedSections, message };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      const message = `拉取失败：${reason}`;
+      const message = L(`拉取失败：${reason}`, `Pull failed: ${reason}`);
       setWebDavConfig({ lastSyncError: reason });
       setState("idle", { ok: false, text: message });
       logEvent({
@@ -268,12 +277,16 @@ export async function runWebDavAutoSyncOnStartup(opts?: {
 }): Promise<WebDavSyncResult> {
   const cfg = getEffectiveConfig();
   if (!cfg.enabled || !cfg.autoSync) {
-    return { ok: true, action: "noop", message: "未启用自动同步" };
+    return { ok: true, action: "noop", message: L("未启用自动同步", "Auto-sync disabled") };
   }
   const password = opts?.password ?? webdavPassword();
   const validation = validateWebDavConfig(cfg, password);
   if (!validation.ok) {
-    return { ok: false, action: "noop", message: validation.error || "WebDAV 配置不完整" };
+    return {
+      ok: false,
+      action: "noop",
+      message: validation.error || L("WebDAV 配置不完整", "WebDAV configuration incomplete"),
+    };
   }
 
   const transport = opts?.transport ?? defaultWebDavTransport;
@@ -296,7 +309,12 @@ export async function runWebDavAutoSyncOnStartup(opts?: {
         lastSyncRevision: localSnap.revision,
         lastSyncError: "",
       });
-      return { ok: true, action: "noop", revision: localSnap.revision, message: "配置已与云端一致" };
+      return {
+        ok: true,
+        action: "noop",
+        revision: localSnap.revision,
+        message: L("配置已与云端一致", "Already up to date with cloud"),
+      };
     }
 
     const lastRev = cfg.lastSyncRevision;
@@ -322,7 +340,7 @@ export async function runWebDavAutoSyncOnStartup(opts?: {
       msg: "WebDAV startup auto-sync failed",
       data: { error: reason },
     });
-    return { ok: false, action: "noop", message: `自动同步失败：${reason}` };
+    return { ok: false, action: "noop", message: L(`自动同步失败：${reason}`, `Auto-sync failed: ${reason}`) };
   }
 }
 

@@ -1,3 +1,4 @@
+import { L } from "../../../i18n";
 import {
   DEFAULT_GITHUB_COPILOT_API_BASE,
   GITHUB_COPILOT_CLIENT_HEADERS,
@@ -65,8 +66,14 @@ export async function resolveOAuthRequestAuth(
   if (!bundle) {
     throw new Error(
       providerId === "openai"
-        ? "请先在 Agent 设置中登录 ChatGPT 订阅账号"
-        : "请先在 Agent 设置中登录 GitHub Copilot 订阅账号",
+        ? L(
+            "请先在 Agent 设置中登录 ChatGPT 订阅账号",
+            "Please sign in to your ChatGPT subscription in Agent Settings first",
+          )
+        : L(
+            "请先在 Agent 设置中登录 GitHub Copilot 订阅账号",
+            "Please sign in to your GitHub Copilot subscription in Agent Settings first",
+          ),
     );
   }
 
@@ -79,7 +86,10 @@ export async function resolveOAuthRequestAuth(
       if (bundle.refreshToken) {
         bundle = await refreshOpenAiToken(bundle);
       } else if (opts?.forceRefresh) {
-        const errMsg = "ChatGPT 订阅登录已失效且缺少刷新令牌，请重新登录";
+        const errMsg = L(
+          "ChatGPT 订阅登录已失效且缺少刷新令牌，请重新登录",
+          "ChatGPT sign-in expired and no refresh token is available. Please sign in again.",
+        );
         tokenStore.delete("openai");
         await adapters.keychainDelete(VAULT_KEYS.openai);
         updateSnapshot("openai", {

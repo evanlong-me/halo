@@ -1,7 +1,7 @@
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { L } from "../../../i18n";
+import { L, localizeLabel } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -140,7 +140,7 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
               onChange={({ value }) => searchQuery.set(value)}
               placeholder={L(
                 `搜索模型，或直接输入 ${currentPreset().shortName} 模型名…`,
-                `Search models or enter a ${currentPreset().shortName} model ID…`,
+                `Search models or enter a ${localizeLabel(currentPreset().shortName)} model ID…`,
               )}
               style={{
                 ...TEXT_BASE,
@@ -250,7 +250,7 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
                                   : theme().textMuted,
                             }}
                           >
-                            {p().shortName}
+                            {localizeLabel(p().shortName)}
                           </Text>
                         </View>
                         <If when={!evalProv().supported}>
@@ -457,11 +457,14 @@ export function createRoleModelPickerRenderer(p: RoleModelPickerProps) {
             <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
               {L(
                 `${currentPreset().shortName} 尚未完成接入，选好模型后请在下方配置`,
-                `${currentPreset().shortName} is not configured yet — add credentials below`,
+                `${localizeLabel(currentPreset().shortName)} is not configured yet — add credentials below`,
               )}
             </Text>
             <UIButton
-              label={L(`去配置 ${currentPreset().shortName}`, `Configure ${currentPreset().shortName}`)}
+              label={L(
+                `去配置 ${currentPreset().shortName}`,
+                `Configure ${localizeLabel(currentPreset().shortName)}`,
+              )}
               variant="ghost"
               size="sm"
               tone={() => "amber"}

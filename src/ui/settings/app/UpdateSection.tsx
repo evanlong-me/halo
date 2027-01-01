@@ -195,9 +195,3 @@ export function UpdateSettingsSection() {
     </View>
   );
 }
-
-const NETWORK_MODE_OPTIONS: Array<{ id: NetworkProxyMode; label: string }> = [
-  { id: "system", label: "跟随系统" },
-  { id: "direct", label: "直连" },
-  { id: "custom", label: "自定义代理" },
-];

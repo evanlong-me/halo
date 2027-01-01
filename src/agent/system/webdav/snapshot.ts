@@ -1,4 +1,5 @@
 import { isAvailable as desktopAvailable } from "nsh/desktop";
+import { L } from "../../../i18n";
 import {
   buildDefaultSettings,
   DEFAULT_WEBDAV_CONFIG,
@@ -164,14 +165,19 @@ export function parseWebDavPayload(rawText: string): WebDavSyncPayload {
   try {
     parsed = JSON.parse(rawText);
   } catch {
-    throw new Error("云端备份文件不是有效的 JSON");
+    throw new Error(L("云端备份文件不是有效的 JSON", "Remote backup file is not valid JSON"));
   }
   if (!parsed || typeof parsed !== "object") {
-    throw new Error("云端备份格式无效");
+    throw new Error(L("云端备份格式无效", "Invalid remote backup format"));
   }
   const obj = parsed as Partial<WebDavSyncPayload>;
   if (obj.schemaVersion !== 1 || !obj.settings || typeof obj.settings !== "object") {
-    throw new Error("云端备份版本不兼容或缺少 settings 字段");
+    throw new Error(
+      L(
+        "云端备份版本不兼容或缺少 settings 字段",
+        "Incompatible remote backup version or missing settings",
+      ),
+    );
   }
   return {
     schemaVersion: 1,
@@ -301,7 +307,7 @@ export async function applyWebDavSnapshot(
     void refreshSkills().catch(() => undefined);
     void scanExternalKnowledgeDirs(nextSettings.knowledgeExternalDirs).catch(() => undefined);
   }
-  appliedSections.push("基础与模型设置");
+  appliedSections.push(L("基础与模型设置", "Settings & models"));
 
   const shouldSyncMcp = opts?.syncMcp ?? localWebDav.syncMcp;
   if (shouldSyncMcp && Array.isArray(payload.mcpServers)) {
@@ -327,7 +333,7 @@ export async function applyWebDavSnapshot(
       });
     await persistMcpServers(nextMcp);
     void syncAllEnabledMcpServers();
-    appliedSections.push("MCP 配置");
+    appliedSections.push(L("MCP 配置", "MCP servers"));
   }
 
   const shouldSyncMemory = opts?.syncMemory ?? localWebDav.syncMemory;
@@ -343,7 +349,7 @@ export async function applyWebDavSnapshot(
       const mergedItems = mergeMemoryItems(memories(), payload.memory.items);
       await persistMemories(mergedItems);
     }
-    appliedSections.push("记忆与人格");
+    appliedSections.push(L("记忆与人格", "Memory & persona"));
   }
 
   return { appliedSections };

@@ -4,6 +4,7 @@
  */
 
 import { isAvailable as desktopAvailable } from "nsh/desktop";
+import { L } from "../../i18n";
 import { Native, type NetworkProxyConfig, type SystemProxyInfo } from "../../native";
 import { DEFAULT_NETWORK_CONFIG, settings } from "../providers";
 
@@ -19,25 +20,49 @@ export interface ParsedProxyInfo {
 export function validateProxyUrl(raw: string): ParsedProxyInfo {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { ok: false, error: "请填写代理地址（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）" };
+    return {
+      ok: false,
+      error: L(
+        "请填写代理地址（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891）",
+        "Enter a proxy URL (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7891)",
+      ),
+    };
   }
   const withScheme = trimmed.includes("://") ? trimmed : `http://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withScheme);
   } catch {
-    return { ok: false, error: "代理地址格式有误，请使用 协议://主机:端口 格式" };
+    return {
+      ok: false,
+      error: L(
+        "代理地址格式有误，请使用 协议://主机:端口 格式",
+        "Invalid proxy URL format. Use scheme://host:port",
+      ),
+    };
   }
   const proto = parsed.protocol.replace(/:$/, "").toLowerCase();
   if (proto !== "http" && proto !== "https" && proto !== "socks5" && proto !== "socks5h" && proto !== "socks") {
-    return { ok: false, error: "仅支持 http://、https:// 或 socks5:// 代理协议" };
+    return {
+      ok: false,
+      error: L(
+        "仅支持 http://、https:// 或 socks5:// 代理协议",
+        "Only http://, https://, or socks5:// proxies are supported",
+      ),
+    };
   }
   if (!parsed.hostname) {
-    return { ok: false, error: "代理地址缺少主机名或 IP" };
+    return { ok: false, error: L("代理地址缺少主机名或 IP", "Proxy URL is missing a hostname or IP") };
   }
   const port = Number(parsed.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return { ok: false, error: "代理地址缺少有效端口号（1-65535）" };
+    return {
+      ok: false,
+      error: L(
+        "代理地址缺少有效端口号（1-65535）",
+        "Proxy URL is missing a valid port (1–65535)",
+      ),
+    };
   }
   const scheme: "http" | "https" | "socks5" =
     proto === "https" ? "https" : proto.startsWith("socks") ? "socks5" : "http";
@@ -338,7 +363,7 @@ export async function haloFetch(
   if (netCfg.mode === "custom" && !shouldBypassProxy(url, netCfg.noProxy)) {
     const check = validateProxyUrl(netCfg.proxyUrl);
     if (!check.ok) {
-      throw new Error(check.error || "自定义代理配置无效");
+      throw new Error(check.error || L("自定义代理配置无效", "Invalid custom proxy configuration"));
     }
   }
   return fetchViaNativeBridge(url, init, netCfg);
@@ -424,7 +449,7 @@ export async function testNetworkConnectivity(
   if (cfg.mode === "custom") {
     const check = validateProxyUrl(cfg.proxyUrl);
     if (!check.ok) {
-      return { ok: false, latencyMs: 0, message: check.error || "自定义代理地址无效" };
+      return { ok: false, latencyMs: 0, message: check.error || L("自定义代理地址无效", "Invalid custom proxy URL") };
     }
   }
   const probeTargets = [
@@ -434,10 +459,10 @@ export async function testNetworkConnectivity(
   ];
   const modeLabel =
     cfg.mode === "direct"
-      ? "直连"
+      ? L("直连", "Direct")
       : cfg.mode === "custom"
-        ? `自定义代理 (${cfg.proxyUrl})`
-        : "跟随系统";
+        ? L(`自定义代理 (${cfg.proxyUrl})`, `Custom proxy (${cfg.proxyUrl})`)
+        : L("跟随系统", "System proxy");
 
   const startedAt = Date.now();
   let lastErr = "";
@@ -467,8 +492,14 @@ export async function testNetworkConnectivity(
         latencyMs,
         ...(protocol ? { protocol } : {}),
         message: protoLabel
-          ? `${modeLabel}连接正常 · ${latencyMs}ms (${protoLabel} · HTTP ${status})`
-          : `${modeLabel}连接正常 · ${latencyMs}ms (HTTP ${status})`,
+          ? L(
+              `${modeLabel}连接正常 · ${latencyMs}ms (${protoLabel} · HTTP ${status})`,
+              `${modeLabel} connected · ${latencyMs}ms (${protoLabel} · HTTP ${status})`,
+            )
+          : L(
+              `${modeLabel}连接正常 · ${latencyMs}ms (HTTP ${status})`,
+              `${modeLabel} connected · ${latencyMs}ms (HTTP ${status})`,
+            ),
       };
     } catch (err) {
       clearTimeout(timer);
@@ -479,6 +510,9 @@ export async function testNetworkConnectivity(
   return {
     ok: false,
     latencyMs,
-    message: `${modeLabel}连接失败：${lastErr.slice(0, 100) || "网络不可达"}`,
+    message: L(
+      `${modeLabel}连接失败：${lastErr.slice(0, 100) || "网络不可达"}`,
+      `${modeLabel} connection failed: ${lastErr.slice(0, 100) || "network unreachable"}`,
+    ),
   };
 }

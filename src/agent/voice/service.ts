@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { L } from "../../i18n";
 import { isVoiceInteractionMode, settings } from "../../llm/providers";
 import { Native, type LocalModelId, type VoiceModelState, type VoiceStatusResult } from "../../native";
 import { clearCursorActivity, CURSOR_PRIORITY, setCursorActivity } from "../cursor/status";
@@ -113,7 +114,10 @@ function applyVoiceStatus(next: VoiceStatusResult): void {
     );
     setCursorActivity({
       id: "bg_voice_download",
-      label: pct > 0 ? `下载离线包 ${pct}%` : "下载离线包…",
+      label:
+        pct > 0
+          ? L(`下载离线包 ${pct}%`, `Downloading voice pack ${pct}%`)
+          : L("下载离线包…", "Downloading voice pack…"),
       mode: "spinner",
       priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
       isWork: true,
@@ -260,7 +264,13 @@ export async function previewLocalVoice(voiceId: string): Promise<void> {
   }
   if (myGen !== speakRequestGen) return;
   if (!isTtsReady()) {
-    voiceNotice.set({ ok: false, text: "请先下载「语音播报」离线包后再试听" });
+    voiceNotice.set({
+      ok: false,
+      text: L(
+        "请先下载「语音播报」离线包后再试听",
+        "Download the TTS voice pack before previewing voices",
+      ),
+    });
     return;
   }
   const profile = getVoiceDialectProfile(cleanId);

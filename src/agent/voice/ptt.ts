@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { L } from "../../i18n";
 import {
   formatHotkeySymbol,
   isSameHotkey,
@@ -230,10 +231,10 @@ export function initGlobalPtt(opts: {
             };
             const cur = settings();
             const slots: Array<{ id: VoiceHotkeyTarget; name: string; spec: PttHotkeyConfig }> = [
-              { id: "live_toggle", name: "实时对话", spec: cur.liveToggleHotkey },
-              { id: "ptt", name: "按住说话", spec: cur.pttHotkey },
-              { id: "window_toggle", name: "显示或隐藏窗口", spec: cur.windowToggleHotkey },
-              { id: "stop_back", name: "停止或返回", spec: cur.stopBackHotkey },
+              { id: "live_toggle", name: L("实时对话", "Live Voice"), spec: cur.liveToggleHotkey },
+              { id: "ptt", name: L("按住说话", "Push to Talk"), spec: cur.pttHotkey },
+              { id: "window_toggle", name: L("显示或隐藏窗口", "Show / Hide Window"), spec: cur.windowToggleHotkey },
+              { id: "stop_back", name: L("停止或返回", "Stop / Back"), spec: cur.stopBackHotkey },
             ];
             const conflict = slots.find(
               (slot) => slot.id !== target && isSameHotkey(normalizedSpec, slot.spec),
@@ -242,7 +243,10 @@ export function initGlobalPtt(opts: {
               playSfx("error");
               voiceNotice.set({
                 ok: false,
-                text: `「${normalizedSpec.label}」已被「${conflict.name}」占用`,
+                text: L(
+                  `「${normalizedSpec.label}」已被「${conflict.name}」占用`,
+                  `"${formatHotkeySymbol(normalizedSpec.label)}" is already used by "${conflict.name}"`,
+                ),
               });
               void syncPttConfig();
               continue;

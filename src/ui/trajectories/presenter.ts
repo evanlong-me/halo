@@ -182,7 +182,7 @@ export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
     }
     return {
       kind: "hotkey",
-      primaryText: rawLabel || "快捷键",
+      primaryText: rawLabel || L("快捷键", "Shortcut"),
       keycaps: "",
       isValueText: false,
       qualifier: "",
@@ -230,7 +230,9 @@ export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
       (name.length > 0 && rawLabel.toLowerCase().includes(rawApp.toLowerCase()));
     return {
       kind: "open",
-      primaryText: name ? `打开 ${name}` : rawLabel || "打开应用",
+      primaryText: name
+        ? L(`打开 ${name}`, `Open ${name}`)
+        : rawLabel || L("打开应用", "Open app"),
       keycaps: "",
       isValueText: false,
       qualifier: "",
@@ -245,13 +247,18 @@ export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
     const button = typeof args.button === "string" ? args.button : "left";
     const clicks = typeof args.clicks === "number" ? args.clicks : 1;
     let qualifier = "";
-    if (button === "right" && !rawLabel.includes("右键")) qualifier = "右键";
-    else if (button === "middle" && !rawLabel.includes("中键")) qualifier = "中键";
-    else if (clicks === 2 && !rawLabel.includes("双击")) qualifier = "双击";
-    else if (clicks >= 3 && !rawLabel.includes("三击")) qualifier = "三击";
+    if (button === "right" && !rawLabel.includes("右键") && !/right[- ]?click/i.test(rawLabel)) {
+      qualifier = L("右键", "Right-click");
+    } else if (button === "middle" && !rawLabel.includes("中键") && !/middle[- ]?click/i.test(rawLabel)) {
+      qualifier = L("中键", "Middle-click");
+    } else if (clicks === 2 && !rawLabel.includes("双击") && !/double[- ]?click/i.test(rawLabel)) {
+      qualifier = L("双击", "Double-click");
+    } else if (clicks >= 3 && !rawLabel.includes("三击") && !/triple[- ]?click/i.test(rawLabel)) {
+      qualifier = L("三击", "Triple-click");
+    }
     return {
       kind: "click",
-      primaryText: rawLabel || "点击",
+      primaryText: rawLabel || L("点击", "Click"),
       keycaps: mods.length > 0 ? formatHotkeySymbol(mods.join(" + ")) : "",
       isValueText: false,
       qualifier,
@@ -267,7 +274,7 @@ export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
         ? text.length > 64
           ? `${text.slice(0, 64)}…`
           : text
-        : rawLabel || "写入剪贴板",
+        : rawLabel || L("写入剪贴板", "Copy to clipboard"),
       keycaps: "",
       isValueText: Boolean(text),
       qualifier: "",
@@ -279,7 +286,9 @@ export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
     const target = typeof args.label === "string" ? args.label.trim() : "";
     return {
       kind: "annotate",
-      primaryText: target ? `标注「${target}」` : rawLabel || "屏幕标注",
+      primaryText: target
+        ? L(`标注「${target}」`, `Annotate "${target}"`)
+        : rawLabel || L("屏幕标注", "Screen annotation"),
       keycaps: "",
       isValueText: false,
       qualifier: "",
@@ -296,7 +305,10 @@ export function presentTrajectoryStep(step: RecordedStep): PresentedStep {
           : 0;
     return {
       kind: "wait",
-      primaryText: rawMs > 0 ? `等待 ${formatDurationMs(rawMs)}` : rawLabel || "等待",
+      primaryText:
+        rawMs > 0
+          ? L(`等待 ${formatDurationMs(rawMs)}`, `Wait ${formatDurationMs(rawMs)}`)
+          : rawLabel || L("等待", "Wait"),
       keycaps: "",
       isValueText: false,
       qualifier: "",

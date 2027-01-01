@@ -1,7 +1,7 @@
 import { trayIcon as pointerIcon } from "../icons";
 import { Scroll, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { isEnglish, L } from "../../i18n";
+import { isEnglish, L, localizeLabel } from "../../i18n";
 import { recentMemoryHint } from "../../agent/memory";
 import { pttPressed } from "../../agent/voice/ptt";
 import {
@@ -77,7 +77,7 @@ export function HomeView(props: HomeViewProps) {
   const hasControlKey = () => hasCredentialsAuth(controlSlot().preset, controlSlot().creds);
   const hasKey = () => hasControlKey();
   const footerModelSummary = () => {
-    const modelName = controlSlot().model || controlSlot().preset.shortName;
+    const modelName = controlSlot().model || localizeLabel(controlSlot().preset.shortName);
     if (!isVoiceInteractionMode()) {
       return `${modelName} · ${L("执行模式", "Run Mode")}`;
     }

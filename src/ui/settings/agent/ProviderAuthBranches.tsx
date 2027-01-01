@@ -2,7 +2,7 @@ import { ProviderOAuthBranch } from "./ProviderOAuthBranch";
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { L } from "../../../i18n";
+import { L, localizeLabel } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -332,7 +332,7 @@ export function ProviderAuthBranches(p: ProviderAuthBranchesProps) {
                           masked
                           value={active().creds.apiKey}
                           onChange={({ value }) => updateActiveCredentials({ apiKey: value })}
-                          placeholder={resolveEffectiveKeyHint(active().preset, active().creds)}
+                          placeholder={localizeLabel(resolveEffectiveKeyHint(active().preset, active().creds))}
                           style={inlineInputStyle()}
                         />
                       </View>

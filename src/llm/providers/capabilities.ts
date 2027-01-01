@@ -1,3 +1,4 @@
+import { L } from "../../i18n";
 import { evaluateDecisionModelEligibility, isDedicatedDecisionModel, MEDIA_OR_NON_DECISION_MODEL_RE } from "../decision/eligibility";
 import { isDecisionOnlyModel } from "../decision/types";
 import { lookupOpenRouterMetadata, openRouterCatalogState } from "./openrouter";
@@ -207,7 +208,7 @@ export function evaluateProviderForRole(
   role: ModelRoleId,
 ): { supported: boolean; reason?: string } {
   if (preset.protocol === "jev" && role !== "decision") {
-    return { supported: false, reason: "仅用于快速决策" };
+    return { supported: false, reason: L("仅用于快速决策", "Decision only") };
   }
   return { supported: true };
 }
@@ -229,31 +230,31 @@ export function evaluateModelForRole(
       modelId: entry.id,
     });
     if (!evalRes.supported) {
-      return { supported: false, reason: evalRes.reason ?? "不适合快速决策" };
+      return { supported: false, reason: evalRes.reason ?? L("不适合快速决策", "Not for decisions") };
     }
     if (entry.capabilities.decision === false) {
-      return { supported: false, reason: "不适合快速决策" };
+      return { supported: false, reason: L("不适合快速决策", "Not for decisions") };
     }
     return { supported: true };
   }
 
   if (preset.protocol === "jev" || isDecisionOnlyModel(preset.id, entry.id)) {
-    return { supported: false, reason: "仅用于快速决策" };
+    return { supported: false, reason: L("仅用于快速决策", "Decision only") };
   }
 
   if (role === "control") {
     if (!entry.capabilities.vision) {
-      return { supported: false, reason: "无视觉能力" };
+      return { supported: false, reason: L("无视觉能力", "No vision") };
     }
     if (!entry.capabilities.tools) {
-      return { supported: false, reason: "不支持工具调用" };
+      return { supported: false, reason: L("不支持工具调用", "No tool calling") };
     }
     return { supported: true };
   }
 
   // background
   if (!entry.capabilities.background) {
-    return { supported: false, reason: "不适合后台任务" };
+    return { supported: false, reason: L("不适合后台任务", "Not for background") };
   }
   return { supported: true };
 }

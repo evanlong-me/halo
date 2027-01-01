@@ -1,3 +1,4 @@
+import { L } from "../../../i18n";
 import { haloFetch } from "../../../llm/auth/network";
 import type { WebDavSyncConfig } from "../../../llm/providers";
 import type { WebDavHttpRequest, WebDavHttpResponse, WebDavTestResult, WebDavTransport } from "./types";
@@ -45,22 +46,40 @@ export function validateWebDavConfig(
 ): { ok: boolean; error?: string } {
   const rawUrl = cfg.serverUrl.trim();
   if (!rawUrl) {
-    return { ok: false, error: "请填写 WebDAV 服务器地址" };
+    return { ok: false, error: L("请填写 WebDAV 服务器地址", "Enter a WebDAV server URL") };
   }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return { ok: false, error: "WebDAV 地址格式无效，需以 http:// 或 https:// 开头" };
+    return {
+      ok: false,
+      error: L(
+        "WebDAV 地址格式无效，需以 http:// 或 https:// 开头",
+        "Invalid WebDAV URL — must start with http:// or https://",
+      ),
+    };
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, error: "WebDAV 仅支持 http:// 或 https:// 协议" };
+    return {
+      ok: false,
+      error: L(
+        "WebDAV 仅支持 http:// 或 https:// 协议",
+        "WebDAV only supports http:// or https:// URLs",
+      ),
+    };
   }
   if (!cfg.username.trim()) {
-    return { ok: false, error: "请填写 WebDAV 用户名" };
+    return { ok: false, error: L("请填写 WebDAV 用户名", "Enter a WebDAV username") };
   }
   if (!password) {
-    return { ok: false, error: "请填写 WebDAV 密码（坚果云请使用应用密码）" };
+    return {
+      ok: false,
+      error: L(
+        "请填写 WebDAV 密码（坚果云请使用应用密码）",
+        "Enter a WebDAV password (use an app password for Nutstore)",
+      ),
+    };
   }
   return { ok: true };
 }
@@ -140,18 +159,30 @@ function buildAuthHeaders(username: string, password: string, extra?: Record<str
 
 function describeHttpError(status: number, context: string): string {
   if (status === 401 || status === 403) {
-    return "认证失败：请检查用户名与密码（坚果云请使用应用密码）";
+    return L(
+      "认证失败：请检查用户名与密码（坚果云请使用应用密码）",
+      "Authentication failed — check username and password",
+    );
   }
   if (status === 404) {
-    return `${context}：远端路径不存在 (HTTP 404)`;
+    return L(
+      `${context}：远端路径不存在 (HTTP 404)`,
+      `${context}: remote path not found (HTTP 404)`,
+    );
   }
   if (status === 409) {
-    return `${context}：远端目录层级不存在或冲突 (HTTP 409)`;
+    return L(
+      `${context}：远端目录层级不存在或冲突 (HTTP 409)`,
+      `${context}: parent directory missing or conflict (HTTP 409)`,
+    );
   }
   if (status === 423) {
-    return `${context}：远端文件已被锁定 (HTTP 423)`;
+    return L(
+      `${context}：远端文件已被锁定 (HTTP 423)`,
+      `${context}: remote file is locked (HTTP 423)`,
+    );
   }
-  return `${context}失败 (HTTP ${status})`;
+  return L(`${context}失败 (HTTP ${status})`, `${context} failed (HTTP ${status})`);
 }
 
 export async function ensureWebDavDirectory(
@@ -177,7 +208,7 @@ export async function ensureWebDavDirectory(
     ) {
       continue;
     }
-    throw new Error(describeHttpError(res.status, "创建远端目录"));
+    throw new Error(describeHttpError(res.status, L("创建远端目录", "Create remote directory")));
   }
   return paths;
 }
@@ -193,7 +224,7 @@ export async function testWebDavConnection(
       ok: false,
       latencyMs: 0,
       remoteExists: false,
-      message: validation.error || "WebDAV 配置不完整",
+      message: validation.error || L("WebDAV 配置不完整", "WebDAV configuration incomplete"),
     };
   }
 
@@ -218,7 +249,10 @@ export async function testWebDavConnection(
         ok: false,
         latencyMs,
         remoteExists: false,
-        message: "认证失败：请检查用户名与密码（坚果云请使用应用密码）",
+        message: L(
+          "认证失败：请检查用户名与密码（坚果云请使用应用密码）",
+          "Authentication failed — check username and password",
+        ),
       };
     }
     if (!(res.status >= 200 && res.status < 300) && res.status !== 207) {
@@ -226,7 +260,7 @@ export async function testWebDavConnection(
         ok: false,
         latencyMs,
         remoteExists: false,
-        message: describeHttpError(res.status, "连接 WebDAV"),
+        message: describeHttpError(res.status, L("连接 WebDAV", "Connect WebDAV")),
       };
     }
 
@@ -252,8 +286,14 @@ export async function testWebDavConnection(
       remoteExists,
       remoteLastModified,
       message: remoteExists
-        ? `连接成功 · ${latencyMs}ms（已检测到云端配置）`
-        : `连接成功 · ${latencyMs}ms（云端暂无备份）`,
+        ? L(
+            `连接成功 · ${latencyMs}ms（已检测到云端配置）`,
+            `Connected · ${latencyMs}ms (remote backup found)`,
+          )
+        : L(
+            `连接成功 · ${latencyMs}ms（云端暂无备份）`,
+            `Connected · ${latencyMs}ms (no remote backup yet)`,
+          ),
     };
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -262,7 +302,7 @@ export async function testWebDavConnection(
       ok: false,
       latencyMs,
       remoteExists: false,
-      message: `连接失败：${msg.slice(0, 120)}`,
+      message: L(`连接失败：${msg.slice(0, 120)}`, `Connection failed: ${msg.slice(0, 120)}`),
     };
   }
 }
@@ -283,7 +323,7 @@ export async function webdavPutJson(
     body: jsonText,
   });
   if (res.status !== 200 && res.status !== 201 && res.status !== 204) {
-    throw new Error(describeHttpError(res.status, "上传配置"));
+    throw new Error(describeHttpError(res.status, L("上传配置", "Upload config")));
   }
   return { fileUrl: paths.fileUrl, etag: res.headers["etag"] || undefined };
 }
@@ -306,7 +346,7 @@ export async function webdavGetJson(
     return { found: false };
   }
   if (res.status !== 200) {
-    throw new Error(describeHttpError(res.status, "下载配置"));
+    throw new Error(describeHttpError(res.status, L("下载配置", "Download config")));
   }
   return {
     found: true,

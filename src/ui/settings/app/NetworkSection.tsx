@@ -17,12 +17,6 @@ import type { SystemProxyInfo } from "../../../native";
 import { ChoiceChip, DownloadProgressBar, IconButton, inputBoxStyle, PillToggle, SegmentedControl, settingsCardStyle, SettingsGroupHeader, StatusDot, UIButton } from "../../primitives";
 import { TEXT_BASE, THEME, theme } from "../../theme";
 
-const NETWORK_MODE_OPTIONS: Array<{ id: NetworkProxyMode; label: string }> = [
-  { id: "system", label: "跟随系统" },
-  { id: "direct", label: "直连" },
-  { id: "custom", label: "自定义代理" },
-];
-
 export function NetworkSettingsSection() {
   const sysProxy = signal<SystemProxyInfo | null>(null);
   const testing = signal(false);

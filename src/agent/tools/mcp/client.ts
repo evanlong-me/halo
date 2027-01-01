@@ -1,4 +1,5 @@
 import type { ToolSpec } from "../../../llm/protocol";
+import { L } from "../../../i18n";
 import { haloFetch } from "../../../llm/auth/network";
 import { saveSettings, settings } from "../../../llm/providers";
 import { Native, type ImportedMcpSource, type NativeMcpToolInfo } from "../../../native";
@@ -25,8 +26,14 @@ export class McpAuthRequiredError extends Error {
     super(
       message ||
         (status === 403
-          ? "授权范围不足，请重新点击「去授权」或编辑访问令牌"
-          : "该服务需要授权，点击右侧「去授权」或编辑填入令牌"),
+          ? L(
+              "授权范围不足，请重新点击「去授权」或编辑访问令牌",
+              "Insufficient scope. Click Authorize again or edit the access token.",
+            )
+          : L(
+              "该服务需要授权，点击右侧「去授权」或编辑填入令牌",
+              "Authorization required. Click Authorize or edit to enter a token.",
+            )),
     );
     this.name = "McpAuthRequiredError";
     this.status = status;
@@ -78,7 +85,7 @@ async function httpMcpRequest(
 ): Promise<Record<string, unknown>> {
   const url = (server.url ?? "").trim();
   if (!/^https?:\/\//i.test(url)) {
-    throw new Error("MCP HTTP 地址无效");
+    throw new Error(L("MCP HTTP 地址无效", "Invalid MCP HTTP URL"));
   }
 
   const ctrl = new AbortController();
@@ -139,7 +146,9 @@ async function httpMcpRequest(
     }
     const rpc = extractRpcFromHttpText(text);
     if (!rpc) {
-      throw new Error("MCP 服务器未返回有效的 JSON-RPC 响应");
+      throw new Error(
+        L("MCP 服务器未返回有效的 JSON-RPC 响应", "MCP server did not return a valid JSON-RPC response"),
+      );
     }
     if (rpc.error && typeof rpc.error === "object") {
       const errObj = rpc.error as { code?: number; message?: string };
@@ -186,7 +195,7 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
   const cursorSlotId = `bg_mcp:${server.id}`;
   setCursorActivity({
     id: cursorSlotId,
-    label: `连接 ${server.name || "扩展"}…`,
+    label: L(`连接 ${server.name || "扩展"}…`, `Connecting ${server.name || "extension"}…`),
     mode: "spinner",
     priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
     isWork: true,
@@ -253,7 +262,7 @@ export async function syncMcpServer(server: McpServerConfig): Promise<McpServerR
       timeoutMs: 45_000,
     });
     if (!res.ok) {
-      throw new Error(res.error || "连接 stdio MCP 服务失败");
+      throw new Error(res.error || L("连接 stdio MCP 服务失败", "Failed to connect to stdio MCP server"));
     }
     setRuntimeState(server.id, {
       status: "connected",
@@ -295,26 +304,29 @@ export async function authorizeAndSyncMcpServer(
 ): Promise<{ ok: boolean; message: string }> {
   const server = mcpServers().find((s) => s.id === serverId);
   if (!server || server.transport !== "http") {
-    return { ok: false, message: "未找到对应的 HTTP MCP 服务" };
+    return { ok: false, message: L("未找到对应的 HTTP MCP 服务", "HTTP MCP server not found") };
   }
   const prevChallenge = mcpRuntimeStates()[server.id]?.authChallenge;
   setRuntimeState(server.id, { status: "authorizing", error: undefined });
   const res = await authorizeMcpServer(server, prevChallenge);
   if (!res.ok) {
-    const cancelled = res.message.includes("取消");
+    const cancelled =
+      res.message.includes("取消") || res.message.toLowerCase().includes("cancel");
     setRuntimeState(server.id, {
       status: "auth_required",
       tools: [],
-      error: cancelled ? "已取消授权，可随时重试" : res.message,
+      error: cancelled
+        ? L("已取消授权，可随时重试", "Authorization cancelled. You can retry anytime.")
+        : res.message,
       oauthConnected: false,
     });
     return res;
   }
   const synced = await syncMcpServer(server);
   if (synced.status === "connected") {
-    return { ok: true, message: `已授权并连接 ${server.name}` };
+    return { ok: true, message: L(`已授权并连接 ${server.name}`, `Authorized and connected ${server.name}`) };
   }
-  return { ok: false, message: synced.error || "授权完成但连接失败" };
+  return { ok: false, message: synced.error || L("授权完成但连接失败", "Authorized, but connection failed") };
 }
 
 export function cancelMcpServerAuth(serverId: string): void {
@@ -323,7 +335,7 @@ export function cancelMcpServerAuth(serverId: string): void {
   if (rt?.status === "authorizing") {
     setRuntimeState(serverId, {
       status: "auth_required",
-      error: "已取消授权，可随时重试",
+      error: L("已取消授权，可随时重试", "Authorization cancelled. You can retry anytime."),
     });
   }
 }
@@ -414,7 +426,7 @@ export async function executeMcpTool(
   if (signalRef?.aborted) {
     return {
       ok: false,
-      summary: `MCP 工具已中止: ${exposedName}`,
+      summary: L(`MCP 工具已中止: ${exposedName}`, `MCP tool aborted: ${exposedName}`),
       content: JSON.stringify({ cancelled: true }),
     };
   }
@@ -422,7 +434,7 @@ export async function executeMcpTool(
   if (!route) {
     return {
       ok: false,
-      summary: `MCP 工具不可用: ${exposedName}`,
+      summary: L(`MCP 工具不可用: ${exposedName}`, `MCP tool unavailable: ${exposedName}`),
       content: JSON.stringify({ error: `MCP tool not connected: ${exposedName}` }),
     };
   }
@@ -430,7 +442,7 @@ export async function executeMcpTool(
   if (!server || !server.enabled) {
     return {
       ok: false,
-      summary: `MCP 服务未启用: ${route.serverName}`,
+      summary: L(`MCP 服务未启用: ${route.serverName}`, `MCP server disabled: ${route.serverName}`),
       content: JSON.stringify({ error: `MCP server disabled: ${route.serverId}` }),
     };
   }
@@ -499,7 +511,7 @@ export async function executeMcpTool(
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
-      summary: `MCP ${route.toolName} 失败`,
+      summary: L(`MCP ${route.toolName} 失败`, `MCP ${route.toolName} failed`),
       content: JSON.stringify({ error: msg }),
     };
   }
@@ -579,7 +591,7 @@ export async function importExternalMcpSource(source: ImportedMcpSource): Promis
     const parsed = parseExternalServerEntry(key, raw);
     if (!parsed || existingIds.has(parsed.id)) continue;
     existingIds.add(parsed.id);
-    added.push({ ...parsed, description: `导入自 ${source.source}` });
+    added.push({ ...parsed, description: L(`导入自 ${source.source}`, `Imported from ${source.source}`) });
   }
   if (added.length === 0) return 0;
   const next = [...mcpServers(), ...added];
@@ -609,7 +621,14 @@ export async function importMcpJsonText(jsonText: string): Promise<{ ok: boolean
       if (cfg) added.push(cfg);
     }
     if (added.length === 0) {
-      return { ok: false, count: 0, error: "未在 JSON 中找到有效的 mcpServers 条目" };
+      return {
+        ok: false,
+        count: 0,
+        error: L(
+          "未在 JSON 中找到有效的 mcpServers 条目",
+          "No valid mcpServers entries found in JSON",
+        ),
+      };
     }
     for (const item of added) {
       await upsertMcpServer(item, true);
@@ -619,7 +638,10 @@ export async function importMcpJsonText(jsonText: string): Promise<{ ok: boolean
     return {
       ok: false,
       count: 0,
-      error: `JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+      error: L(
+        `JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to parse JSON: ${err instanceof Error ? err.message : String(err)}`,
+      ),
     };
   }
 }

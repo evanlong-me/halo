@@ -74,8 +74,12 @@ export function isAuthFailureError(err: unknown): boolean {
     rawMsg.includes("unauthorized") ||
     rawMsg.includes("token expired") ||
     rawMsg.includes("invalid_token") ||
+    rawMsg.includes("sign-in expired") ||
+    rawMsg.includes("invalid credentials") ||
+    rawMsg.includes("credentials expired") ||
     rawMsg.includes("凭据无效") ||
-    rawMsg.includes("登录已过期")
+    rawMsg.includes("登录已过期") ||
+    rawMsg.includes("登录已失效")
   );
 }
 

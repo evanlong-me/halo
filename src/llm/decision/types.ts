@@ -10,6 +10,7 @@
  * single-token `logprobs`, Anthropic compact enum, and custom OpenAI-compatible gateways).
  */
 
+import { L } from "../../i18n";
 import type { TokenUsage } from "../protocol/types";
 
 export type DecisionAdapterMode =
@@ -145,22 +146,18 @@ export function resolveDecisionAdapterMode(params: {
 export function describeDecisionAdapterMode(mode: DecisionAdapterMode): string {
   switch (mode) {
     case "gemini_decisions":
-      return "原生极速判断 · 超低消耗";
     case "openai_decisions":
-      return "原生极速判断 · 超低消耗";
-    case "jev_decisions":
-      return "专用极速判断 · 超低消耗";
     case "openrouter_decisions":
-      return "原生极速判断 · 超低消耗";
-    case "gemini_enum":
-      return "轻量快速判断 · 低延迟";
-    case "anthropic_enum":
-      return "轻量快速判断 · 低延迟";
+      return L("原生极速判断 · 超低消耗", "Native fast decision · ultra-low cost");
+    case "jev_decisions":
+      return L("专用极速判断 · 超低消耗", "Dedicated fast decision · ultra-low cost");
     case "openai_responses_enum":
-      return "订阅极速判断 · 低延迟";
+      return L("订阅极速判断 · 低延迟", "Subscription fast decision · low latency");
+    case "gemini_enum":
+    case "anthropic_enum":
     case "openai_logprobs":
     default:
-      return "轻量快速判断 · 低延迟";
+      return L("轻量快速判断 · 低延迟", "Lightweight fast decision · low latency");
   }
 }
 

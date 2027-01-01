@@ -1,5 +1,6 @@
 import { effect } from "nsh";
 import { Application, isAvailable as desktopAvailable } from "nsh/desktop";
+import { L } from "../i18n";
 import {
   clearCursorActivity,
   CURSOR_PRIORITY,
@@ -109,7 +110,8 @@ export function bootstrapApp(params: {
       !notice.ok &&
       (notice.text.includes("主力模型") ||
         notice.text.includes("API Key") ||
-        notice.text.includes("订阅账号"))
+        notice.text.includes("订阅账号") ||
+        notice.text.toLowerCase().includes("primary model"))
     ) {
       voiceNotice.set(null);
     }
@@ -138,7 +140,10 @@ export function bootstrapApp(params: {
         const pct = Math.round(Math.max(0, Math.min(1, upd.progress)) * 100);
         setCursorActivity({
           id: "bg_updater",
-          label: pct > 0 ? `后台下载更新 ${pct}%` : "后台下载更新…",
+          label:
+            pct > 0
+              ? L(`后台下载更新 ${pct}%`, `Downloading update ${pct}%`)
+              : L("后台下载更新…", "Downloading update…"),
           mode: "spinner",
           priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
           isWork: true,
@@ -146,7 +151,7 @@ export function bootstrapApp(params: {
       } else if (upd.status === "installing") {
         setCursorActivity({
           id: "bg_updater",
-          label: "准备重启更新…",
+          label: L("准备重启更新…", "Preparing update restart…"),
           mode: "spinner",
           priority: CURSOR_PRIORITY.BACKGROUND_SILENT,
           isWork: true,

@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { L } from "../../../i18n";
+import { L, localizeLabel } from "../../../i18n";
 import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
 import { getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
 import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
@@ -28,7 +28,11 @@ export function WebSearchSettingsSection() {
 
   return (
     <View>
-      <SettingsGroupHeader title={L("联网搜索", "Web Search")} icon={linkIcon} right={activePreset().name} />
+      <SettingsGroupHeader
+        title={L("联网搜索", "Web Search")}
+        icon={linkIcon}
+        right={localizeLabel(activePreset().name)}
+      />
       <View style={settingsCardStyle()}>
         <View
           style={{
@@ -46,7 +50,7 @@ export function WebSearchSettingsSection() {
             <Each of={WEB_SEARCH_PRESETS} key={(p) => p.id}>
               {(preset) => (
                 <ChoiceChip
-                  label={preset().name}
+                  label={localizeLabel(preset().name)}
                   selected={() => settings().webSearchPreset === preset().id}
                   onPress={() => selectPreset(preset().id)}
                 />
@@ -65,7 +69,11 @@ export function WebSearchSettingsSection() {
             <Input
               masked
               value={settings().webSearchApiKey}
-              placeholder={activePreset().keyHint ?? L("输入密钥", "Enter API key")}
+              placeholder={
+                activePreset().keyHint
+                  ? localizeLabel(activePreset().keyHint!)
+                  : L("输入密钥", "Enter API key")
+              }
               onChange={({ value }) =>
                 void saveSettings({ ...settings(), webSearchApiKey: value })
               }
@@ -81,7 +89,11 @@ export function WebSearchSettingsSection() {
             </Text>
             <Input
               value={settings().webSearchEndpoint}
-              placeholder={activePreset().endpointHint ?? L("输入地址", "Enter endpoint URL")}
+              placeholder={
+                activePreset().endpointHint
+                  ? localizeLabel(activePreset().endpointHint!)
+                  : L("输入地址", "Enter endpoint URL")
+              }
               onChange={({ value }) =>
                 void saveSettings({ ...settings(), webSearchEndpoint: value })
               }

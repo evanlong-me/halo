@@ -1,5 +1,6 @@
 import { Notifications, openUrl, signal, Storage } from "nsh";
 import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, installAndRestart, installOnQuit, restartToPackage, runningPackage, shellInfo, type AppUpdate, type PackageUpdate } from "nsh/updater";
+import { L } from "../../../i18n";
 import { connect as connectWebSocket, type WebSocketConnection } from "websocket";
 import {
   DEFAULT_PUSH_URL,
@@ -97,7 +98,7 @@ export function createInitialState(): UpdateBannerState {
     totalBytes: 0,
     canInstall: true,
     installOnQuitArmed: false,
-    message: "已是最新版本",
+    message: L("已是最新版本", "Up to date"),
     pushStatus: "disconnected",
   };
 }
@@ -225,19 +226,25 @@ export function formatFriendlyUpdateError(err: unknown, fallback: string): strin
   const raw = err instanceof Error ? err.message : String(err ?? "");
   const low = raw.toLowerCase();
   if (low.includes("abort") || low.includes("cancel")) {
-    return "已取消更新下载";
+    return L("已取消更新下载", "Update download cancelled");
   }
   if (low.includes("stall") || low.includes("timed out") || low.includes("timeout")) {
-    return "网络连接超时，请检查网络后重试";
+    return L("网络连接超时，请检查网络后重试", "Network timed out — please check your connection");
   }
   if (low.includes("signature") || low.includes("verify") || low.includes("sha256")) {
-    return "安装包校验失败，为安全起见已中止";
+    return L(
+      "安装包校验失败，为安全起见已中止",
+      "Update package verification failed and was aborted",
+    );
   }
   if (low.includes("permission") || low.includes("access") || low.includes("read-only")) {
-    return "当前安装目录不可写入，请前往官网下载安装包";
+    return L(
+      "当前安装目录不可写入，请前往官网下载安装包",
+      "Install directory is not writable — download from the website",
+    );
   }
   if (low.includes("network") || low.includes("dns") || low.includes("connect") || low.includes("fetch")) {
-    return "暂时无法连接更新服务器，请稍后重试";
+    return L("暂时无法连接更新服务器，请稍后重试", "Cannot reach the update server right now");
   }
   return fallback;
 }
@@ -287,13 +294,19 @@ export function presentUpdatePromptIfAllowed(opts?: { force?: boolean; sendSyste
   updatePromptOpen.set(true);
 
   if (opts?.sendSystemNotification && st.status === "ready") {
-    const label = formatUpdateVersionLabel(st.version, st.build) || "新版本";
+    const label = formatUpdateVersionLabel(st.version, st.build) || L("新版本", "New version");
     const body = st.notes?.trim()
-      ? `${label} 已下载完成：${st.notes.trim().slice(0, 80)}`
-      : `${label} 已在后台准备就绪，点击重启即可生效。`;
+      ? L(
+          `${label} 已下载完成：${st.notes.trim().slice(0, 80)}`,
+          `${label} downloaded: ${st.notes.trim().slice(0, 80)}`,
+        )
+      : L(
+          `${label} 已在后台准备就绪，点击重启即可生效。`,
+          `${label} is ready in the background — restart to apply.`,
+        );
     void updaterCtx.adapters.showNotification({
       id: UPDATE_NOTIFICATION_ID,
-      title: "Halo 新版本已就绪",
+      title: L("Halo 新版本已就绪", "Halo Update Ready"),
       body,
     });
   }

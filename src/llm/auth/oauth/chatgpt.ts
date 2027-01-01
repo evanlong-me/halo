@@ -1,3 +1,4 @@
+import { L } from "../../../i18n";
 import {
   OPENAI_OAUTH_AUTHORIZE_URL,
   OPENAI_OAUTH_CALLBACK_PATH,
@@ -45,7 +46,7 @@ function buildOpenAiBundleFromTokens(params: {
     params.previous?.accountId;
   const planLabel = idClaims.planLabel ?? accessClaims.planLabel ?? params.previous?.planLabel ?? "ChatGPT";
   const accountLabel =
-    maskAccountEmail(email) ?? params.previous?.accountLabel ?? "ChatGPT 账号";
+    maskAccountEmail(email) ?? params.previous?.accountLabel ?? L("ChatGPT 账号", "ChatGPT Account");
 
   return {
     providerId: "openai",
@@ -87,7 +88,10 @@ export async function startOpenAiOAuthLogin(): Promise<{
       timeoutSecs: 300,
     });
     if (!started.ok) {
-      throw new Error(started.error || "无法启动本地 OAuth 回调端口 1455");
+      throw new Error(
+        started.error ||
+          L("无法启动本地 OAuth 回调端口 1455", "Unable to start local OAuth callback port 1455"),
+      );
     }
 
     const query = new URLSearchParams({
@@ -110,22 +114,29 @@ export async function startOpenAiOAuthLogin(): Promise<{
       const polled = await adapters.loopbackPoll(started.sessionId);
       if (polled.status === "done" && polled.code) {
         if (polled.state && polled.state !== pkce.state) {
-          throw new Error("OAuth 状态校验失败（state 不匹配），请重试");
+          throw new Error(
+            L(
+              "OAuth 状态校验失败（state 不匹配），请重试",
+              "OAuth state verification failed (state mismatch). Please try again.",
+            ),
+          );
         }
         authCode = polled.code;
         break;
       }
       if (polled.status === "cancelled" || polled.status === "idle") {
-        return { ok: false, message: "已取消登录" };
+        return { ok: false, message: L("已取消登录", "Sign-in cancelled") };
       }
       if (polled.status === "error") {
-        throw new Error(polled.errorDescription || polled.error || "ChatGPT 授权失败");
+        throw new Error(
+          polled.errorDescription || polled.error || L("ChatGPT 授权失败", "ChatGPT authorization failed"),
+        );
       }
       await adapters.sleepMs(250, ctrl.signal);
     }
 
     if (ctrl.signal.aborted || !authCode) {
-      return { ok: false, message: "已取消登录" };
+      return { ok: false, message: L("已取消登录", "Sign-in cancelled") };
     }
 
     updateSnapshot("openai", { status: "exchanging" });
@@ -156,7 +167,9 @@ export async function startOpenAiOAuthLogin(): Promise<{
     };
     if (!resp.ok || !data.access_token) {
       throw new Error(
-        data.error_description || data.error || `令牌交换失败 (HTTP ${resp.status})`,
+        data.error_description ||
+          data.error ||
+          L(`令牌交换失败 (HTTP ${resp.status})`, `Token exchange failed (HTTP ${resp.status})`),
       );
     }
 
@@ -171,13 +184,16 @@ export async function startOpenAiOAuthLogin(): Promise<{
     activeFlowControllers.delete("openai");
     return {
       ok: true,
-      message: `已连接 ${bundle.planLabel ? `${bundle.planLabel} · ` : ""}${bundle.accountLabel ?? "ChatGPT"}`,
+      message: L(
+        `已连接 ${bundle.planLabel ? `${bundle.planLabel} · ` : ""}${bundle.accountLabel ?? "ChatGPT"}`,
+        `Connected ${bundle.planLabel ? `${bundle.planLabel} · ` : ""}${bundle.accountLabel ?? "ChatGPT"}`,
+      ),
     };
   } catch (err) {
     activeFlowControllers.delete("openai");
     void adapters.loopbackCancel();
     if (ctrl.signal.aborted) {
-      return { ok: false, message: "已取消登录" };
+      return { ok: false, message: L("已取消登录", "Sign-in cancelled") };
     }
     const msg = err instanceof Error ? err.message : String(err);
     const existing = tokenStore.get("openai");
@@ -202,13 +218,19 @@ export async function importCodexLocalAuth(): Promise<{ ok: boolean; message: st
   try {
     const res = await adapters.readCodexAuth();
     if (!res.exists) {
-      return { ok: false, message: "未检测到本机 ~/.codex/auth.json" };
+      return { ok: false, message: L("未检测到本机 ~/.codex/auth.json", "Local ~/.codex/auth.json not found") };
     }
     if (res.error) {
       return { ok: false, message: res.error };
     }
     if (!res.accessToken && !res.refreshToken) {
-      return { ok: false, message: "本机 Codex 登录文件不包含有效令牌" };
+      return {
+        ok: false,
+        message: L(
+          "本机 Codex 登录文件不包含有效令牌",
+          "Local Codex auth file does not contain valid tokens",
+        ),
+      };
     }
 
     const initial = buildOpenAiBundleFromTokens({
@@ -228,14 +250,20 @@ export async function importCodexLocalAuth(): Promise<{ ok: boolean; message: st
       const refreshed = await refreshOpenAiToken(initial);
       return {
         ok: true,
-        message: `已导入 ${refreshed.planLabel ? `${refreshed.planLabel} · ` : ""}${refreshed.accountLabel ?? "ChatGPT"}`,
+        message: L(
+          `已导入 ${refreshed.planLabel ? `${refreshed.planLabel} · ` : ""}${refreshed.accountLabel ?? "ChatGPT"}`,
+          `Imported ${refreshed.planLabel ? `${refreshed.planLabel} · ` : ""}${refreshed.accountLabel ?? "ChatGPT"}`,
+        ),
       };
     }
 
     await persistBundle(initial);
     return {
       ok: true,
-      message: `已导入 ${initial.planLabel ? `${initial.planLabel} · ` : ""}${initial.accountLabel ?? "ChatGPT"}`,
+      message: L(
+        `已导入 ${initial.planLabel ? `${initial.planLabel} · ` : ""}${initial.accountLabel ?? "ChatGPT"}`,
+        `Imported ${initial.planLabel ? `${initial.planLabel} · ` : ""}${initial.accountLabel ?? "ChatGPT"}`,
+      ),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -245,7 +273,7 @@ export async function importCodexLocalAuth(): Promise<{ ok: boolean; message: st
 
 async function refreshOpenAiToken(bundle: StoredOAuthTokenBundle): Promise<StoredOAuthTokenBundle> {
   if (!bundle.refreshToken) {
-    throw new Error("ChatGPT 登录已过期，请重新登录");
+    throw new Error(L("ChatGPT 登录已过期，请重新登录", "ChatGPT sign-in expired. Please sign in again."));
   }
   const existingPromise = inflightRefresh.get("openai");
   if (existingPromise) return existingPromise;
@@ -280,8 +308,13 @@ async function refreshOpenAiToken(bundle: StoredOAuthTokenBundle): Promise<Store
         errCode === "invalid_token" ||
         errCode === "refresh_token_reused";
       const errMsg = permanentRevoke
-        ? "ChatGPT 订阅登录已失效，请重新登录"
-        : data.error_description || data.error || `ChatGPT 令牌刷新失败 (HTTP ${resp.status})，请重新登录`;
+        ? L("ChatGPT 订阅登录已失效，请重新登录", "ChatGPT sign-in expired. Please sign in again.")
+        : data.error_description ||
+          data.error ||
+          L(
+            `ChatGPT 令牌刷新失败 (HTTP ${resp.status})，请重新登录`,
+            `ChatGPT token refresh failed (HTTP ${resp.status}). Please sign in again.`,
+          );
       if (permanentRevoke) {
         tokenStore.delete("openai");
         await adapters.keychainDelete(VAULT_KEYS.openai);

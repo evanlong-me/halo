@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { L } from "../../../i18n";
+import { L, localizeLabel } from "../../../i18n";
 import { layersIcon, linkIcon, refreshIcon, sparkIcon, terminalIcon, trashIcon } from "../../icons";
 import { getActiveMcpToolRoutes, importExternalMcpSource, importMcpJsonText, mcpExternalSources, mcpRuntimeStates, mcpServers, removeMcpServer, scanExternalMcpConfigs, setMcpMasterEnabled, syncAllEnabledMcpServers, syncMcpServer, toggleMcpServerEnabled, upsertMcpServer, type McpTransport } from "../../../agent/tools/mcp";
 import { evolutionLog, rollbackEvolutionEntry, type EvolutionLogEntry } from "../../../agent/memory/evolution";
@@ -177,9 +177,12 @@ export function MemoryCompanionSettingsSection() {
             <View style={{ borderTopWidth: 0.5, borderColor: theme().dividerSoft }}>
               <Each of={visibleMemories()} key={(item) => item.id}>
                 {(item) => {
-                  const catLabel = () =>
-                    MEMORY_CATEGORIES.find((c) => c.id === item().category)?.label ??
-                    item().category;
+                  const catLabel = () => {
+                    const raw =
+                      MEMORY_CATEGORIES.find((c) => c.id === item().category)?.label ??
+                      item().category;
+                    return localizeLabel(raw);
+                  };
                   return (
                     <View
                       style={{

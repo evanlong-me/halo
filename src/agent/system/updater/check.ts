@@ -1,4 +1,5 @@
 import { connectPushClient, stopPushClientOnly } from "./push";
+import { L, resolvedLanguage } from "../../../i18n";
 import { settings } from "../../../llm/providers";
 import { DEFAULT_PUSH_URL, MAX_SILENT_DOWNLOAD_RETRIES, SILENT_RETRY_BACKOFF_MS, UPDATE_NOTIFICATION_ID, type AppUpdate, type CheckUpdateOptions, type DownloadUpdateFlowOptions, type PackageUpdate, type PushReleaseEvent, type UpdateProgress, type UpdateTrack, type UpdateTriggerSource } from "./types";
 import {
@@ -74,7 +75,10 @@ export async function skipCurrentUpdateVersion(): Promise<void> {
     updateState.set({
       ...createInitialState(),
       status: "up_to_date",
-      message: "已跳过该版本，有更新版本时会再提醒",
+      message: L(
+        "已跳过该版本，有更新版本时会再提醒",
+        "Version skipped — you will be notified for newer releases",
+      ),
       lastCheckedAt: st.lastCheckedAt,
       pushStatus: st.pushStatus,
     });
@@ -137,7 +141,7 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
         ...updateState(),
         status: "checking",
         detail: undefined,
-        message: "正在检查新版本…",
+        message: L("正在检查新版本…", "Checking for updates…"),
         lastTrigger: reason,
       });
     }
@@ -146,7 +150,7 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
       // Track B first: Full native shell update (`version` semver bump).
       let appUpdate: AppUpdate | null = null;
       try {
-        appUpdate = await updaterCtx.adapters.checkForUpdate({ locale: "zh-CN" });
+        appUpdate = await updaterCtx.adapters.checkForUpdate({ locale: resolvedLanguage() });
       } catch (err) {
         const m = (err instanceof Error ? err.message : String(err)).toLowerCase();
         // Hot-only manifests leave `platforms: {}` — treat as no shell update.
@@ -211,8 +215,10 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
           totalBytes: 0,
           canInstall: appUpdate.canInstall,
           installOnQuitArmed: false,
-          message: `发现新版本 ${versionLabel}`,
-          detail: appUpdate.canInstall ? "完整版本更新（支持后台下载）" : "需要手动下载安装包",
+          message: L(`发现新版本 ${versionLabel}`, `Update available ${versionLabel}`),
+          detail: appUpdate.canInstall
+            ? L("完整版本更新（支持后台下载）", "Full update (background download supported)")
+            : L("需要手动下载安装包", "Manual download required"),
           lastCheckedAt: checkStartedAt,
           lastTrigger: reason,
         });
@@ -226,7 +232,7 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
       // Track A: Hot-code `.nshpkg` package update (keeps macOS TCC permissions 100% untouched).
       let pkgUpdate: PackageUpdate | null = null;
       try {
-        pkgUpdate = await updaterCtx.adapters.checkForPackage({ locale: "zh-CN" });
+        pkgUpdate = await updaterCtx.adapters.checkForPackage({ locale: resolvedLanguage() });
       } catch {
         pkgUpdate = null;
       }
@@ -276,8 +282,8 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
           totalBytes: pkgUpdate.size ?? 0,
           canInstall: true,
           installOnQuitArmed: false,
-          message: `发现新版本 ${versionLabel}`,
-          detail: "极速热更新（保留所有系统权限）",
+          message: L(`发现新版本 ${versionLabel}`, `Update available ${versionLabel}`),
+          detail: L("极速热更新（保留所有系统权限）", "Fast hot update (keeps all macOS permissions)"),
           lastCheckedAt: checkStartedAt,
           lastTrigger: reason,
         });
@@ -307,7 +313,7 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
           totalBytes: 0,
           canInstall: true,
           installOnQuitArmed: false,
-          message: "已是最新版本",
+          message: L("已是最新版本", "Up to date"),
           detail: undefined,
           lastCheckedAt: checkStartedAt,
           lastTrigger: reason,
@@ -326,7 +332,10 @@ export async function checkForHaloUpdates(opts?: CheckUpdateOptions): Promise<bo
         updateState.set({
           ...updateState(),
           status: "error",
-          message: formatFriendlyUpdateError(err, "暂时无法检查更新，请稍后重试"),
+          message: formatFriendlyUpdateError(
+            err,
+            L("暂时无法检查更新，请稍后重试", "Unable to check for updates right now"),
+          ),
           detail: undefined,
           lastCheckedAt: checkStartedAt,
           lastTrigger: reason,

@@ -316,9 +316,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     const ready = () => isProviderReady(slot().preset.id);
     const labelText = () => {
       const m = slot().model.trim();
-      return m
-        ? `${slot().preset.shortName} · ${m}`
-        : `${slot().preset.shortName} · ${L("选择模型", "Select model")}`;
+      const shortName = localizeLabel(slot().preset.shortName);
+      return m ? `${shortName} · ${m}` : `${shortName} · ${L("选择模型", "Select model")}`;
     };
     return (
       <Button
@@ -508,7 +507,10 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
             label={
               testing()
                 ? L("测试中…", "Testing…")
-                : L(`测试 ${active().preset.shortName}`, `Test ${active().preset.shortName}`)
+                : L(
+                    `测试 ${active().preset.shortName}`,
+                    `Test ${localizeLabel(active().preset.shortName)}`,
+                  )
             }
             variant="primary"
             size="md"

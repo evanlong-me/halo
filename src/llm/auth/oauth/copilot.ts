@@ -1,3 +1,4 @@
+import { L } from "../../../i18n";
 import {
   DEFAULT_GITHUB_COPILOT_API_BASE,
   GITHUB_COPILOT_CLIENT_HEADERS,
@@ -77,12 +78,18 @@ async function exchangeCopilotSessionToken(
     if (!resp.ok || !data.token) {
       const rawMsg =
         resp.status === 401
-          ? "GitHub Copilot 登录已失效，请重新登录"
+          ? L("GitHub Copilot 登录已失效，请重新登录", "GitHub Copilot sign-in expired. Please sign in again.")
           : data.error_details?.message ||
             data.message ||
             (resp.status === 403
-              ? "当前 GitHub 账号尚未开通 Copilot 订阅"
-              : `Copilot 会话令牌获取失败 (HTTP ${resp.status})`);
+              ? L(
+                  "当前 GitHub 账号尚未开通 Copilot 订阅",
+                  "This GitHub account does not have an active Copilot subscription",
+                )
+              : L(
+                  `Copilot 会话令牌获取失败 (HTTP ${resp.status})`,
+                  `Failed to fetch Copilot session token (HTTP ${resp.status})`,
+                ));
       if (resp.status === 401) {
         tokenStore.delete("github_copilot");
         await adapters.keychainDelete(VAULT_KEYS.github_copilot);
@@ -176,7 +183,10 @@ export async function startGitHubCopilotDeviceLogin(opts?: {
       throw new Error(
         initData.error_description ||
           initData.error ||
-          `无法获取 GitHub 设备授权码 (HTTP ${initResp.status})`,
+          L(
+            `无法获取 GitHub 设备授权码 (HTTP ${initResp.status})`,
+            `Unable to obtain GitHub device code (HTTP ${initResp.status})`,
+          ),
       );
     }
 
@@ -235,10 +245,10 @@ export async function startGitHubCopilotDeviceLogin(opts?: {
         continue;
       }
       if (pollData.error === "expired_token") {
-        throw new Error("设备授权码已过期，请重新获取");
+        throw new Error(L("设备授权码已过期，请重新获取", "Device code expired. Please request a new code."));
       }
       if (pollData.error === "access_denied") {
-        throw new Error("已拒绝 GitHub 授权");
+        throw new Error(L("已拒绝 GitHub 授权", "GitHub authorization denied"));
       }
       if (pollData.error) {
         throw new Error(pollData.error_description || pollData.error);
@@ -246,10 +256,10 @@ export async function startGitHubCopilotDeviceLogin(opts?: {
     }
 
     if (ctrl.signal.aborted) {
-      return { ok: false, message: "已取消登录" };
+      return { ok: false, message: L("已取消登录", "Sign-in cancelled") };
     }
     if (!githubAccessToken) {
-      throw new Error("等待 GitHub 授权超时，请重试");
+      throw new Error(L("等待 GitHub 授权超时，请重试", "Timed out waiting for GitHub authorization. Please retry."));
     }
 
     updateSnapshot("github_copilot", {
@@ -261,7 +271,7 @@ export async function startGitHubCopilotDeviceLogin(opts?: {
     const seedBundle: StoredOAuthTokenBundle = {
       providerId: "github_copilot",
       accessToken: githubAccessToken,
-      accountLabel: handle ?? "GitHub 账号",
+      accountLabel: handle ?? L("GitHub 账号", "GitHub Account"),
       planLabel: "Copilot",
       apiBaseUrl: DEFAULT_GITHUB_COPILOT_API_BASE,
       updatedAtMs: adapters.nowMs(),
@@ -271,12 +281,15 @@ export async function startGitHubCopilotDeviceLogin(opts?: {
     activeFlowControllers.delete("github_copilot");
     return {
       ok: true,
-      message: `已连接 ${exchanged.planLabel ?? "Copilot"} · ${exchanged.accountLabel ?? "GitHub"}`,
+      message: L(
+        `已连接 ${exchanged.planLabel ?? "Copilot"} · ${exchanged.accountLabel ?? "GitHub"}`,
+        `Connected ${exchanged.planLabel ?? "Copilot"} · ${exchanged.accountLabel ?? "GitHub"}`,
+      ),
     };
   } catch (err) {
     activeFlowControllers.delete("github_copilot");
     if (ctrl.signal.aborted) {
-      return { ok: false, message: "已取消登录" };
+      return { ok: false, message: L("已取消登录", "Sign-in cancelled") };
     }
     const msg = err instanceof Error ? err.message : String(err);
     const existing = tokenStore.get("github_copilot");

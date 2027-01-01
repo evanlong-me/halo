@@ -10,7 +10,7 @@
  */
 
 import { Storage, signal } from "nsh";
-import { L } from "../../i18n";
+import { L, resolvedLanguage, type ResolvedLanguage } from "../../i18n";
 import { callModel } from "../../llm/protocol";
 import { getBackgroundProvider, hasCredentialsAuth, settings } from "../../llm/providers";
 import { Native } from "../../native";
@@ -95,6 +95,8 @@ let lastClipboardFingerprint = "";
 let lateNightStartAt: number | null = null;
 let lastUserInteractionAt = Date.now();
 let prepInFlight = false;
+let lastSuggestionContext: Parameters<typeof buildContextualSuggestions>[0] | null = null;
+let lastSuggestionLang: ResolvedLanguage | null = null;
 
 export function markUserInteraction(nowMs = Date.now()): void {
   lastUserInteractionAt = nowMs;
@@ -276,9 +278,36 @@ export function pruneExpiredAmbientCard(nowMs = Date.now()): void {
 export function resetProactiveStateForTests(): void {
   silenceBudget = {};
   ambientCard.set(null);
-  pullSuggestions.set(DEFAULT_QUICK_PROMPTS);
+  lastSuggestionContext = null;
+  lastSuggestionLang = null;
+  pullSuggestions.set([]);
   lastClipboardFingerprint = "";
   lateNightStartAt = null;
+}
+
+/**
+ * Reactive Quick Commands selector for HomeEmptySection.
+ * Automatically re-localizes cached suggestions whenever the active UI language changes,
+ * so switching between Chinese and English updates the Home HUD immediately without waiting
+ * for the next window focus event.
+ */
+export function getReactivePullSuggestions(): PullSuggestion[] {
+  const lang = resolvedLanguage();
+  const raw = pullSuggestions();
+  if (raw.length === 0) {
+    return getDefaultQuickPrompts();
+  }
+  if (lastSuggestionLang !== null && lastSuggestionLang !== lang) {
+    return buildContextualSuggestions(lastSuggestionContext ?? {});
+  }
+  if (
+    lang === "en" &&
+    raw.length === DEFAULT_QUICK_PROMPTS.length &&
+    raw.every((item, idx) => item.label === DEFAULT_QUICK_PROMPTS[idx]?.label)
+  ) {
+    return getDefaultQuickPrompts();
+  }
+  return raw;
 }
 
 /**
@@ -292,19 +321,26 @@ export async function refreshPullSuggestions(): Promise<PullSuggestion[]> {
       Native.getFrontmostInfo().catch(() => null),
       Native.clipboardRead().catch(() => null),
     ]);
-    const suggestions = buildContextualSuggestions({
+    const ctx: Parameters<typeof buildContextualSuggestions>[0] = {
       frontmostApp: front?.appName,
       windowTitle: front?.windowTitle,
       clipboardText: clip?.text,
       currentFocus: settings().memoryEnabled ? memoryProfile().currentFocus : "",
       hour: new Date().getHours(),
       activeAmbientKind: ambientCard()?.kind ?? null,
-    });
+    };
+    const lang = resolvedLanguage();
+    const suggestions = buildContextualSuggestions(ctx);
+    lastSuggestionContext = ctx;
+    lastSuggestionLang = lang;
     pullSuggestions.set(suggestions);
     return suggestions;
   } catch {
-    pullSuggestions.set(DEFAULT_QUICK_PROMPTS);
-    return DEFAULT_QUICK_PROMPTS;
+    lastSuggestionContext = {};
+    lastSuggestionLang = resolvedLanguage();
+    const fallback = getDefaultQuickPrompts();
+    pullSuggestions.set(fallback);
+    return fallback;
   }
 }
 
@@ -327,12 +363,16 @@ async function runSilentAmbientTick(isBusy: () => boolean): Promise<void> {
       canEmitAmbientKind("late_night", now)
     ) {
       const name = settings().memoryEnabled ? memoryProfile().preferredName.trim() : "";
-      const greet = name ? `${name}，` : "";
+      const greetZh = name ? `${name}，` : "";
+      const greetEn = name ? `${name}, ` : "";
       ambientCard.set({
         id: `amb_${now}`,
         kind: "late_night",
-        title: "夜深了，注意休息",
-        draft: `${greet}已经连续忙挺久了，需要我帮你把当前进展总结存进知识库然后收尾吗？`,
+        title: L("夜深了，注意休息", "Late night — time to wrap up?"),
+        draft: L(
+          `${greetZh}已经连续忙挺久了，需要我帮你把当前进展总结存进知识库然后收尾吗？`,
+          `${greetEn}you've been working for a while. Want me to summarize your progress into notes so you can call it a day?`,
+        ),
         actionPrompt: "帮我总结一下当前屏幕上的工作进展并存入知识库，方便明天接着做。",
         createdAt: now,
         expiresAt: now + AMBIENT_CARD_TTL_MS,

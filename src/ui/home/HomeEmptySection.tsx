@@ -7,8 +7,7 @@ import {
   acceptAmbientCard,
   ambientCard,
   dismissAmbientCard,
-  getDefaultQuickPrompts,
-  pullSuggestions,
+  getReactivePullSuggestions,
 } from "../../agent/memory/proactive";
 import {
   agentStatus,
@@ -345,10 +344,7 @@ export function HomeEmptySection(p: HomeEmptySectionProps) {
 
             <View style={{ paddingHorizontal: 10, gap: 2 }}>
               <Each
-                of={(() => {
-                  const raw = pullSuggestions();
-                  return raw.length > 0 ? raw : getDefaultQuickPrompts();
-                })()}
+                of={getReactivePullSuggestions()}
                 key={(p) => p.label}
               >
                 {(p) => (

@@ -1,4 +1,5 @@
 import { Storage } from "nsh";
+import { L } from "../../../i18n";
 import { callModel, type TokenUsage } from "../../../llm/protocol";
 import { getBackgroundProvider, hasCredentialsAuth, isProviderUsingOAuth, settings } from "../../../llm/providers";
 import { Native } from "../../../native";
@@ -228,7 +229,10 @@ export function schedulePostTaskEvolution(params: {
       });
       if (prompt.length >= 10) {
         await appendDailyJournalEntry({
-          summary: `任务「${prompt.slice(0, 60)}」→ ${reply.slice(0, 120)}`,
+          summary: L(
+            `任务「${prompt.slice(0, 60)}」→ ${reply.slice(0, 120)}`,
+            `Task "${prompt.slice(0, 60)}" → ${reply.slice(0, 120)}`,
+          ),
         });
       }
     }
@@ -325,12 +329,15 @@ export function scheduleRealtimeCallEvolution(params: {
     });
     if (signal.aborted) return;
     await appendDailyJournalEntry({
-      summary: `[语音通话] ${userJoined.slice(0, 90)}`,
-      tags: ["语音"],
+      summary: L(`[语音通话] ${userJoined.slice(0, 90)}`, `[Voice call] ${userJoined.slice(0, 90)}`),
+      tags: [L("语音", "voice")],
     });
     await appendEvolutionLog({
       kind: "memory_consolidate",
-      summary: `已从实时语音通话静默提炼记忆 (${params.transcriptTurns.length} 句)`,
+      summary: L(
+        `已从实时语音通话静默提炼记忆 (${params.transcriptTurns.length} 句)`,
+        `Silently extracted memories from live voice call (${params.transcriptTurns.length} turns)`,
+      ),
     });
   }, "realtime_call_memory");
 }
@@ -372,7 +379,10 @@ export async function runAutoDreamIfDue(opts?: {
   if (archivedRawCount > 0) {
     await appendEvolutionLog({
       kind: "raw_ttl_archive",
-      summary: `已将 ${archivedRawCount} 份超 30 天且已编译的原始剪藏移入冷归档`,
+      summary: L(
+        `已将 ${archivedRawCount} 份超 30 天且已编译的原始剪藏移入冷归档`,
+        `Archived ${archivedRawCount} compiled raw clip(s) older than 30 days`,
+      ),
     });
   }
 

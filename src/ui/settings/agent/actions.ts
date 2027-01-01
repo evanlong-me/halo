@@ -1,5 +1,6 @@
 import { openUrl } from "nsh";
 import { playSfx } from "../../../agent/voice/sfx";
+import { L, localizeLabel } from "../../../i18n";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
   importCodexLocalAuth,
@@ -189,8 +190,14 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
       testResult.set({
         ok: true,
         text: viaOpenRouter
-          ? `已从 OpenRouter 同步 ${preset.shortName} 的 ${list.length} 个模型`
-          : `已同步 ${preset.shortName} 的 ${list.length} 个可用模型`,
+          ? L(
+              `已从 OpenRouter 同步 ${preset.shortName} 的 ${list.length} 个模型`,
+              `Synced ${list.length} ${localizeLabel(preset.shortName)} models from OpenRouter`,
+            )
+          : L(
+              `已同步 ${preset.shortName} 的 ${list.length} 个可用模型`,
+              `Synced ${list.length} available ${localizeLabel(preset.shortName)} models`,
+            ),
       });
     } catch (err) {
       playSfx("error");
@@ -203,7 +210,13 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
   const fetchCustomModelsList = async () => {
     const { preset, creds } = getProviderCreds("custom");
     if (!creds.baseUrl.trim()) {
-      testResult.set({ ok: false, text: "请先填写自定义接口地址（以 https:// 或 http:// 开头）" });
+      testResult.set({
+        ok: false,
+        text: L(
+          "请先填写自定义接口地址（以 https:// 或 http:// 开头）",
+          "Enter a custom base URL starting with https:// or http://",
+        ),
+      });
       playSfx("error");
       return;
     }
@@ -222,8 +235,11 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
         ok: true,
         text:
           list.length > 0
-            ? `已拉取 ${list.length} 个可用模型`
-            : "接口未返回模型列表，可直接手动填写模型名称",
+            ? L(`已拉取 ${list.length} 个可用模型`, `Fetched ${list.length} available models`)
+            : L(
+                "接口未返回模型列表，可直接手动填写模型名称",
+                "Endpoint returned no model list — enter a model name manually",
+              ),
       });
     } catch (err) {
       playSfx("error");
@@ -293,7 +309,13 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
       playSfx("done");
       testResult.set({
         ok: true,
-        text: list.length > 0 ? `登录态已刷新 · 已同步 ${list.length} 个模型` : "登录态已刷新",
+        text:
+          list.length > 0
+            ? L(
+                `登录态已刷新 · 已同步 ${list.length} 个模型`,
+                `Session refreshed · synced ${list.length} models`,
+              )
+            : L("登录态已刷新", "Session refreshed"),
       });
     } catch (err) {
       playSfx("error");
@@ -306,7 +328,7 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
   const runOAuthSignOut = async (providerId: OAuthProviderId) => {
     await signOutOAuthProvider(providerId);
     clearAutoFetchForProvider(providerId);
-    testResult.set({ ok: true, text: "已退出订阅账号" });
+    testResult.set({ ok: true, text: L("已退出订阅账号", "Signed out of subscription") });
     playSfx("confirm");
   };
 
@@ -328,7 +350,13 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
   const runTest = async () => {
     const { preset, creds } = getActiveProvider();
     if (preset.id === "custom" && !creds.baseUrl.trim()) {
-      testResult.set({ ok: false, text: "请先填写接口地址（例如 https://your-relay.com/v1）" });
+      testResult.set({
+        ok: false,
+        text: L(
+          "请先填写接口地址（例如 https://your-relay.com/v1）",
+          "Enter a base URL first (e.g. https://your-relay.com/v1)",
+        ),
+      });
       playSfx("error");
       return;
     }
@@ -351,7 +379,12 @@ export function createAgentSettingsActions(deps: AgentSettingsActionDeps) {
         clearAutoFetchForProvider(preset.id);
         maybeAutoFetchProvider(preset.id);
       }
-      testResult.set({ ok: res.ok, text: res.ok ? `连接成功 · ${res.latencyMs}ms` : res.message });
+      testResult.set({
+        ok: res.ok,
+        text: res.ok
+          ? L(`连接成功 · ${res.latencyMs}ms`, `Connected · ${res.latencyMs}ms`)
+          : res.message,
+      });
     } finally {
       testing.set(false);
     }

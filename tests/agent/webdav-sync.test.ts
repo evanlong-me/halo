@@ -292,7 +292,7 @@ test("pullConfigFromWebDav restores settings/MCP/memory and preserves local secr
     const emptyServer = createInMemoryWebDavServer();
     const missingRes = await pullConfigFromWebDav({ transport: emptyServer.transport });
     expect(missingRes.ok).toBe(false);
-    expect(missingRes.message).toContain("云端尚无配置备份");
+    expect(missingRes.message).toMatch(/No remote backup found yet|云端尚无配置备份/);
 
     const remoteSettings = buildDefaultSettings();
     remoteSettings.maxSteps = 42;

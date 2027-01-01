@@ -5,6 +5,7 @@
  */
 
 import { openUrl } from "nsh";
+import { L } from "../../../i18n";
 import { haloFetch } from "../../../llm/auth/network";
 import {
   Native,
@@ -230,7 +231,7 @@ export async function discoverMcpOAuthMetadata(
   let scopesSupported: string[] | undefined;
 
   for (const url of Array.from(new Set(prmCandidates))) {
-    if (signal?.aborted) throw new Error("已取消授权");
+    if (signal?.aborted) throw new Error(L("已取消授权", "Authorization cancelled"));
     const prm = await fetchJsonOk(url, signal);
     if (!prm) continue;
     if (typeof prm.resource === "string" && prm.resource.trim()) {
@@ -257,7 +258,7 @@ export async function discoverMcpOAuthMetadata(
   asCandidates.push(`${authUrl.origin}/.well-known/openid-configuration`);
 
   for (const url of Array.from(new Set(asCandidates))) {
-    if (signal?.aborted) throw new Error("已取消授权");
+    if (signal?.aborted) throw new Error(L("已取消授权", "Authorization cancelled"));
     const asMeta = await fetchJsonOk(url, signal);
     if (!asMeta) continue;
     const authorizationEndpoint =
@@ -287,7 +288,12 @@ export async function discoverMcpOAuthMetadata(
     };
   }
 
-  throw new Error("该 MCP 服务未提供 OAuth 元数据，请点击「编辑」手动配置访问令牌或请求头");
+  throw new Error(
+    L(
+      "该 MCP 服务未提供 OAuth 元数据，请点击「编辑」手动配置访问令牌或请求头",
+      "This MCP server does not expose OAuth metadata. Click Edit to configure a token or headers manually.",
+    ),
+  );
 }
 
 export async function loadMcpOAuthToken(serverId: string): Promise<StoredMcpOAuthToken | null> {
@@ -490,7 +496,7 @@ export async function authorizeMcpServer(
 ): Promise<{ ok: boolean; message: string }> {
   const serverUrl = (server.url ?? "").trim();
   if (!isHttpUrl(serverUrl)) {
-    return { ok: false, message: "MCP HTTP 地址无效" };
+    return { ok: false, message: L("MCP HTTP 地址无效", "Invalid MCP HTTP URL") };
   }
 
   const key = sanitizeToolSegment(server.id);
@@ -530,7 +536,12 @@ export async function authorizeMcpServer(
 
     const meta = await discoverMcpOAuthMetadata(serverUrl, challenge, ctrl.signal);
     if (!meta.registrationEndpoint) {
-      throw new Error("该服务不支持动态 OAuth 注册，请点击「编辑」手动填写访问令牌");
+      throw new Error(
+        L(
+          "该服务不支持动态 OAuth 注册，请点击「编辑」手动填写访问令牌",
+          "This server does not support dynamic OAuth registration. Click Edit to enter an access token manually.",
+        ),
+      );
     }
 
     const pkce = await adapters.pkceGenerate();
@@ -540,7 +551,9 @@ export async function authorizeMcpServer(
       timeoutSecs: 300,
     });
     if (!started.ok) {
-      throw new Error(started.error || "无法启动本地 OAuth 回调服务");
+      throw new Error(
+        started.error || L("无法启动本地 OAuth 回调服务", "Unable to start local OAuth callback server"),
+      );
     }
 
     const regResp = await adapters.fetchFn(meta.registrationEndpoint, {
@@ -566,7 +579,12 @@ export async function authorizeMcpServer(
     };
     if (!regResp.ok || !regData.client_id) {
       throw new Error(
-        regData.error_description || regData.error || `OAuth 客户端注册失败 (HTTP ${regResp.status})`,
+        regData.error_description ||
+          regData.error ||
+          L(
+            `OAuth 客户端注册失败 (HTTP ${regResp.status})`,
+            `OAuth client registration failed (HTTP ${regResp.status})`,
+          ),
       );
     }
 
@@ -592,22 +610,29 @@ export async function authorizeMcpServer(
       const polled = await adapters.loopbackPoll(started.sessionId);
       if (polled.status === "done" && polled.code) {
         if (polled.state && polled.state !== pkce.state) {
-          throw new Error("OAuth 状态校验失败（state 不匹配），请重试");
+          throw new Error(
+            L(
+              "OAuth 状态校验失败（state 不匹配），请重试",
+              "OAuth state verification failed (state mismatch). Please try again.",
+            ),
+          );
         }
         authCode = polled.code;
         break;
       }
       if (polled.status === "cancelled" || polled.status === "idle") {
-        return { ok: false, message: "已取消授权" };
+        return { ok: false, message: L("已取消授权", "Authorization cancelled") };
       }
       if (polled.status === "error") {
-        throw new Error(polled.errorDescription || polled.error || "OAuth 授权失败");
+        throw new Error(
+          polled.errorDescription || polled.error || L("OAuth 授权失败", "OAuth authorization failed"),
+        );
       }
       await adapters.sleepMs(250, ctrl.signal);
     }
 
     if (ctrl.signal.aborted || !authCode) {
-      return { ok: false, message: "已取消授权" };
+      return { ok: false, message: L("已取消授权", "Authorization cancelled") };
     }
 
     const form = new URLSearchParams({
@@ -640,7 +665,9 @@ export async function authorizeMcpServer(
     };
     if (!tokenResp.ok || !tokenData.access_token) {
       throw new Error(
-        tokenData.error_description || tokenData.error || `令牌交换失败 (HTTP ${tokenResp.status})`,
+        tokenData.error_description ||
+          tokenData.error ||
+          L(`令牌交换失败 (HTTP ${tokenResp.status})`, `Token exchange failed (HTTP ${tokenResp.status})`),
       );
     }
 
@@ -664,12 +691,12 @@ export async function authorizeMcpServer(
     });
 
     activeFlows.delete(key);
-    return { ok: true, message: "授权成功" };
+    return { ok: true, message: L("授权成功", "Authorization succeeded") };
   } catch (err) {
     activeFlows.delete(key);
     void adapters.loopbackCancel();
     if (ctrl.signal.aborted) {
-      return { ok: false, message: "已取消授权" };
+      return { ok: false, message: L("已取消授权", "Authorization cancelled") };
     }
     return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }

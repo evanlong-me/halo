@@ -1,7 +1,7 @@
 import { chevronLeftIcon, clockIcon, shieldIcon, slidersIcon, sparkIcon, trayIcon as pointerIcon, volumeIcon, zapIcon } from "../icons";
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { L } from "../../i18n";
+import { L, localizeLabel } from "../../i18n";
 import { recentMemoryHint } from "../../agent/memory";
 import {
   acceptAmbientCard,
@@ -236,7 +236,7 @@ export function OnboardingGuideCard(p: OnboardingGuideCardProps) {
                           {setupStepKeyDone()
                             ? L(
                                 `已配置主力模型 · ${controlSlot().preset.shortName}`,
-                                `Primary model ready · ${controlSlot().preset.shortName}`,
+                                `Primary model ready · ${localizeLabel(controlSlot().preset.shortName)}`,
                               )
                             : L("配置主力模型密钥", "Configure primary model API key")}
                         </Text>

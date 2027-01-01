@@ -1,5 +1,6 @@
 import { connectPushClient, stopPushClientOnly } from "./push";
 import { settings } from "../../../llm/providers";
+import { L } from "../../../i18n";
 import { DEFAULT_PUSH_URL, MAX_SILENT_DOWNLOAD_RETRIES, SILENT_RETRY_BACKOFF_MS, UPDATE_NOTIFICATION_ID, type AppUpdate, type CheckUpdateOptions, type DownloadUpdateFlowOptions, type PackageUpdate, type PushReleaseEvent, type UpdateProgress, type UpdateTrack, type UpdateTriggerSource } from "./types";
 import {
   buildReleaseKey,
@@ -130,8 +131,14 @@ export async function downloadAndPrepareUpdate(
             totalBytes: total,
             message:
               total > 0
-                ? `正在后台下载更新… ${Math.round(progress * 100)}%`
-                : `正在后台下载更新… ${Math.max(1, Math.round(p.received / 1024))} KB`,
+                ? L(
+                    `正在后台下载更新… ${Math.round(progress * 100)}%`,
+                    `Downloading update… ${Math.round(progress * 100)}%`,
+                  )
+                : L(
+                    `正在后台下载更新… ${Math.max(1, Math.round(p.received / 1024))} KB`,
+                    `Downloading update… ${Math.max(1, Math.round(p.received / 1024))} KB`,
+                  ),
           });
         };
 
@@ -142,8 +149,8 @@ export async function downloadAndPrepareUpdate(
             ...startSnap,
             status: "downloading",
             progress: 0,
-            detail: "正在后台静默下载热更新包",
-            message: "正在后台下载更新…",
+            detail: L("正在后台静默下载热更新包", "Silently downloading hot update package"),
+            message: L("正在后台下载更新…", "Downloading update…"),
           });
           updaterCtx.adapters
             .downloadPackage(onProgress)
@@ -163,8 +170,8 @@ export async function downloadAndPrepareUpdate(
             ...startSnap,
             status: "downloading",
             progress: 0,
-            detail: "正在后台静默下载完整版本安装包",
-            message: "正在后台下载更新…",
+            detail: L("正在后台静默下载完整版本安装包", "Silently downloading full update installer"),
+            message: L("正在后台下载更新…", "Downloading update…"),
           });
           updaterCtx.adapters
             .downloadUpdate(onProgress, { signal: abortCtrl.signal })
@@ -202,13 +209,22 @@ export async function downloadAndPrepareUpdate(
         status: "ready",
         progress: 1,
         installOnQuitArmed: armedOnQuit,
-        message: `${versionLabel || "新版本"} 已准备就绪，重启后生效`,
+        message: L(
+          `${versionLabel || "新版本"} 已准备就绪，重启后生效`,
+          `${versionLabel || "Update"} is ready — restart to apply`,
+        ),
         detail:
           finishedSnap.track === "package"
-            ? "极速热更新已就绪 · 保留所有系统权限"
+            ? L("极速热更新已就绪 · 保留所有系统权限", "Hot update ready · keeps all macOS permissions")
             : armedOnQuit
-              ? "完整版本已下载完成 · 可立即重启或退出时自动安装"
-              : "完整版本已下载完成 · 重启应用即可生效",
+              ? L(
+                  "完整版本已下载完成 · 可立即重启或退出时自动安装",
+                  "Full update ready · restart now or install on quit",
+                )
+              : L(
+                  "完整版本已下载完成 · 重启应用即可生效",
+                  "Full update downloaded · restart to apply",
+                ),
       });
 
       if (opts.restartImmediately) {
@@ -229,8 +245,11 @@ export async function downloadAndPrepareUpdate(
           status: "available",
           progress: 0,
           receivedBytes: 0,
-          message: `发现新版本 ${formatUpdateVersionLabel(cur.version, cur.build)}`,
-          detail: "已取消下载，可随时再次更新",
+          message: L(
+            `发现新版本 ${formatUpdateVersionLabel(cur.version, cur.build)}`,
+            `Update available ${formatUpdateVersionLabel(cur.version, cur.build)}`,
+          ),
+          detail: L("已取消下载，可随时再次更新", "Download cancelled — retry anytime"),
         });
         return false;
       }
@@ -243,8 +262,14 @@ export async function downloadAndPrepareUpdate(
           status: "available",
           progress: 0,
           receivedBytes: 0,
-          message: `发现新版本 ${formatUpdateVersionLabel(cur.version, cur.build)}`,
-          detail: "后台下载暂未完成，可手动点击更新重试",
+          message: L(
+            `发现新版本 ${formatUpdateVersionLabel(cur.version, cur.build)}`,
+            `Update available ${formatUpdateVersionLabel(cur.version, cur.build)}`,
+          ),
+          detail: L(
+            "后台下载暂未完成，可手动点击更新重试",
+            "Background download interrupted — click update to retry",
+          ),
         });
         return false;
       }
@@ -252,8 +277,16 @@ export async function downloadAndPrepareUpdate(
       updateState.set({
         ...cur,
         status: "error",
-        message: formatFriendlyUpdateError(err, "下载更新失败，请稍后重试"),
-        detail: cur.version ? `目标版本：${formatUpdateVersionLabel(cur.version, cur.build)}` : undefined,
+        message: formatFriendlyUpdateError(
+          err,
+          L("下载更新失败，请稍后重试", "Failed to download update — please retry"),
+        ),
+        detail: cur.version
+          ? L(
+              `目标版本：${formatUpdateVersionLabel(cur.version, cur.build)}`,
+              `Target version: ${formatUpdateVersionLabel(cur.version, cur.build)}`,
+            )
+          : undefined,
       });
       return false;
     } finally {
@@ -285,8 +318,8 @@ export async function applyPreparedUpdateNow(): Promise<boolean> {
     updateState.set({
       ...st,
       status: "installing",
-      message: "正在应用更新并重启 Halo…",
-      detail: "请稍候片刻，Halo 正在安全切换至新版本",
+      message: L("正在应用更新并重启 Halo…", "Applying update and restarting Halo…"),
+      detail: L("请稍候片刻，Halo 正在安全切换至新版本", "Please wait while Halo switches to the new version"),
     });
 
     // Cleanly stop active live voice / background socket with a bounded timeout so restart never hangs.
@@ -327,9 +360,12 @@ export async function applyPreparedUpdateNow(): Promise<boolean> {
       ...st,
       status: "ready",
       message: isTimeout
-        ? "自动重启等待超时，请重试或手动重启 Halo"
-        : formatFriendlyUpdateError(err, "安装更新失败，请重试"),
-      detail: "安装包已就绪，再次点击「立即重启并安装」即可重试",
+        ? L("自动重启等待超时，请重试或手动重启 Halo", "Auto-restart timed out — retry or restart Halo manually")
+        : formatFriendlyUpdateError(err, L("安装更新失败，请重试", "Failed to install update — please retry")),
+      detail: L(
+        "安装包已就绪，再次点击「立即重启并安装」即可重试",
+        'Update package is ready — click "Restart & Install" to retry',
+      ),
     });
     updatePromptOpen.set(true);
     // Re-enable push client since restart did not terminate the process.

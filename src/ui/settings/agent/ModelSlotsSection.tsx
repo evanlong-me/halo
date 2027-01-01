@@ -1,7 +1,7 @@
 import { chevronDownIcon, cpuIcon } from "../../icons";
 import { openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { L } from "../../../i18n";
+import { L, localizeLabel } from "../../../i18n";
 import { playSfx } from "../../../agent/voice/sfx";
 import { fetchProviderModels, testConnection, warmUpProviderTls } from "../../../llm/protocol";
 import {
@@ -222,7 +222,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                       <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
                         {L(
                           `${controlSlot().preset.shortName} 未配置 · 请在下方登录或填写密钥`,
-                          `${controlSlot().preset.shortName} not configured · sign in or add a key below`,
+                          `${localizeLabel(controlSlot().preset.shortName)} not configured · sign in or add a key below`,
                         )}
                       </Text>
                       <UIButton
@@ -330,7 +330,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                           <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
                             {L(
                               `${decisionSlot().preset.shortName} 未配置 · 自动回退主脑`,
-                              `${decisionSlot().preset.shortName} not configured · falling back to Primary`,
+                              `${localizeLabel(decisionSlot().preset.shortName)} not configured · falling back to Primary`,
                             )}
                           </Text>
                           <UIButton
@@ -435,7 +435,7 @@ export function ModelSlotsSection(p: ModelSlotsSectionProps) {
                       <Text style={{ ...TEXT_BASE, flex: 1, fontSize: 10.5, color: theme().amber }}>
                         {L(
                           `${backgroundSlot().preset.shortName} 未配置 · 暂未生效`,
-                          `${backgroundSlot().preset.shortName} not configured · inactive`,
+                          `${localizeLabel(backgroundSlot().preset.shortName)} not configured · inactive`,
                         )}
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
