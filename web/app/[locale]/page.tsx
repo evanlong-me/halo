@@ -8,6 +8,7 @@ import { HaloJsonLd } from "../components/json-ld";
 import { LocalFirstSection } from "../components/local-first-section";
 import { ModesStage } from "../components/modes-stage";
 import { ModelsSection } from "../components/models-section";
+import { ShowcaseSection } from "../components/showcase-section";
 import { SiteFooter } from "../components/site-footer";
 import { SiteHeader } from "../components/site-header";
 import { SkyBackdrop } from "../components/sky-backdrop";
@@ -37,7 +38,8 @@ export default async function HomePage({
         {/* ================= HERO ================= */}
         <section className="relative flex min-h-dvh w-full flex-col justify-between overflow-hidden">
           <SkyBackdrop
-            src="/visuals/hero-sky-meadow.webp"
+            src="/visuals/hero-sky-meadow-v2.webp"
+            hdrSrc="/visuals/hero-sky-meadow-v2-hdr.jpg"
             objectPosition="bottom"
             driftVariant="a"
             parallax={20}
@@ -48,7 +50,7 @@ export default async function HomePage({
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                "linear-gradient(180deg, rgba(20,56,108,0.22) 0%, rgba(20,56,108,0.04) 32%, rgba(20,38,30,0.04) 64%, rgba(16,30,24,0.52) 100%)",
+                "radial-gradient(ellipse 68% 46% at 22% 24%, rgba(8, 38, 86, 0.34) 0%, rgba(8, 38, 86, 0.12) 48%, rgba(8, 38, 86, 0) 78%), linear-gradient(180deg, rgba(10, 42, 92, 0.22) 0%, rgba(16, 48, 96, 0.02) 34%, rgba(16, 38, 24, 0.04) 62%, rgba(8, 24, 16, 0.62) 100%)",
             }}
           />
 
@@ -104,6 +106,9 @@ export default async function HomePage({
         {/* ================= DUAL-MODE INTERACTIVE STAGE ================= */}
         <ModesStage />
 
+        {/* ================= REAL DESKTOP SHOWCASE ================= */}
+        <ShowcaseSection />
+
         {/* ================= NATIVE ARCHITECTURE BENTO ================= */}
         <BentoSection locale={locale} />
 
@@ -120,7 +125,8 @@ export default async function HomePage({
           className="relative flex min-h-[440px] w-full scroll-mt-24 items-center overflow-hidden sm:min-h-[520px]"
         >
           <SkyBackdrop
-            src="/visuals/meadow-horizon-closing.webp"
+            src="/visuals/meadow-horizon-closing-v2.webp"
+            hdrSrc="/visuals/meadow-horizon-closing-v2-hdr.jpg"
             objectPosition="bottom"
             driftVariant="b"
             parallax={16}

@@ -128,9 +128,9 @@ export function LocalFirstSection() {
                 </span>
                 <span className="flex items-center justify-between gap-3 text-[13.5px] text-ink-muted sm:col-span-7">
                   <span className="truncate">{row.note}</span>
-                  {row.badge ? (
-                    <span className="shrink-0 rounded-full bg-[#236c4e]/10 px-2.5 py-0.5 text-[11.5px] font-medium text-[#236c4e]">
-                      {row.badge}
+                  {row.tag ? (
+                    <span className="shrink-0 text-[12.5px] font-medium text-[#236c4e]">
+                      {row.tag}
                     </span>
                   ) : null}
                 </span>

@@ -105,7 +105,8 @@ export default async function PrivacyPage({
 
       <div className="pointer-events-none relative -mt-16 h-44 w-full overflow-hidden">
         <SkyBackdrop
-          src="/visuals/meadow-horizon-closing.webp"
+          src="/visuals/meadow-horizon-closing-v2.webp"
+          hdrSrc="/visuals/meadow-horizon-closing-v2-hdr.jpg"
           objectPosition="bottom"
           driftVariant="b"
           parallax={8}

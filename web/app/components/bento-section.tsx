@@ -1,26 +1,45 @@
-import { getDictionary } from "@/lib/dictionaries";
+import { getDictionary, type BentoTile } from "@/lib/dictionaries";
 import type { Locale } from "@/lib/i18n";
 import {
   CpuIcon,
   EyeIcon,
-  MicIcon,
-  RefreshIcon,
+  GlobeIcon,
+  PenIcon,
   ShieldIcon,
   SparkleIcon,
-  ZapIcon,
 } from "./icons";
 import { SkyBackdrop } from "./sky-backdrop";
 
+function renderTileIcon(id: BentoTile["id"]) {
+  switch (id) {
+    case "liveVision":
+      return <EyeIcon className="h-4 w-4 text-[#236c4e]" />;
+    case "canvasSketch":
+      return <PenIcon className="h-4 w-4 text-[#236c4e]" />;
+    case "proactive":
+      return <SparkleIcon className="h-4 w-4 text-[#236c4e]" />;
+    case "routingReplay":
+      return <CpuIcon className="h-4 w-4 text-[#236c4e]" />;
+    case "connectivity":
+      return <GlobeIcon className="h-4 w-4 text-[#236c4e]" />;
+    case "privacyVault":
+      return <ShieldIcon className="h-4 w-4 text-[#236c4e]" />;
+  }
+}
+
+function getSpanClass(span: BentoTile["span"]) {
+  if (span === "7") return "md:col-span-7";
+  if (span === "5") return "md:col-span-5";
+  return "md:col-span-6";
+}
+
 /**
- * Sunlit Wildflower Meadow & Airy 12-Column Bento Grid:
- * Mathematically aligned 7/5 + 5/7 translucent mist tiles floating over wildflowers —
- * spotlighting Halo's real native engineering (5fps SCStream eye-hand-mouth sync,
- * dual-brain decision slot & skill crystallization, offline voice + silence budget,
- * and 4 minimal permissions + hardware-bound encrypted vault).
+ * Vivid HDR wildflower meadow section with 6 balanced translucent frosted tiles
+ * covering Halo's real native engineering across vision, brushwork, quiet initiative,
+ * dual-slot routing & replay, connectivity/sync, and device-bound privacy.
  */
 export function BentoSection({ locale }: { locale: Locale }) {
   const dict = getDictionary(locale);
-  const isEn = locale === "en";
 
   return (
     <section
@@ -29,7 +48,8 @@ export function BentoSection({ locale }: { locale: Locale }) {
       className="relative w-full scroll-mt-24 overflow-hidden"
     >
       <SkyBackdrop
-        src="/visuals/meadow-horizon-closing.webp"
+        src="/visuals/meadow-horizon-closing-v2.webp"
+        hdrSrc="/visuals/meadow-horizon-closing-v2-hdr.jpg"
         objectPosition="bottom"
         driftVariant="a"
         parallax={16}
@@ -40,7 +60,7 @@ export function BentoSection({ locale }: { locale: Locale }) {
       />
 
       <div className="relative z-10 mx-auto max-w-[1160px] px-4 py-16 sm:px-8 sm:py-24">
-        <div className="max-w-[540px]">
+        <div className="max-w-[580px]">
           <h2
             data-halo-anchor="architecture"
             data-halo-anchor-align="right-top"
@@ -50,166 +70,67 @@ export function BentoSection({ locale }: { locale: Locale }) {
           >
             {dict.bentoSection.heading}
           </h2>
-          <p className="mt-3 text-[16px] leading-[1.68] text-ink/80">
+          <p className="mt-3 text-[16px] leading-[1.68] text-ink/86">
             {dict.bentoSection.body}
           </p>
         </div>
 
-        {/* Neat 12-column airy sunlit Bento grid (7+5 / 5+7) */}
         <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-12">
-          {/* Tile 01 (7 cols): 5fps Live SCStream Eye-Hand-Mouth Sync */}
-          <article
-            data-halo-frame="bento-01"
-            data-halo-auto-frame="true"
-            data-halo-hover-frame="true"
-            data-halo-frame-pad="6"
-            data-halo-frame-radius="24"
-            data-halo-frame-label-zh="已框选"
-            data-halo-frame-label-en="Selected"
-            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-7 sm:p-8"
-          >
-            <div>
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
-                  <EyeIcon className="h-3.5 w-3.5" />
-                  <span>01</span>
-                </span>
-                <span className="text-ink-muted">{isEn ? "Live vision" : "实时看屏"}</span>
+          {dict.bentoSection.tiles.map((tile, idx) => (
+            <article
+              key={tile.id}
+              data-halo-frame={`bento-${tile.id}`}
+              data-halo-auto-frame={idx === 0 ? "true" : undefined}
+              data-halo-hover-frame="true"
+              data-halo-frame-pad="6"
+              data-halo-frame-radius="24"
+              data-halo-frame-label-zh="已框选"
+              data-halo-frame-label-en="Selected"
+              className={`flex flex-col justify-between rounded-[22px] bg-white/74 p-7 ring-1 ring-white/70 backdrop-blur-xl transition-colors duration-200 hover:bg-white/84 sm:p-8 ${getSpanClass(tile.span)}`}
+            >
+              <div>
+                <div className="flex items-center gap-2 text-[13px] font-medium text-[#236c4e]">
+                  {renderTileIcon(tile.id)}
+                  <span>{tile.category}</span>
+                </div>
+                <h3 className="mt-3.5 text-[18px] font-semibold tracking-[-0.02em] text-ink">
+                  {tile.title}
+                </h3>
+                <p className="mt-2 max-w-[54ch] text-[14.5px] leading-[1.68] text-ink-secondary">
+                  {tile.description}
+                </p>
               </div>
-              <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
-                {dict.bentoSection.nativeTitle}
-              </h3>
-              <p className="mt-2 max-w-[52ch] text-[14.5px] leading-[1.68] text-ink-secondary">
-                {dict.bentoSection.nativeDesc}
-              </p>
-            </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[12.5px] text-ink-secondary">
-              <span className="inline-flex items-center gap-1.5">
-                <ZapIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "Live tracking" : "流畅看屏"}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <RefreshIcon className="h-3.5 w-3.5 text-[#2d6a9f]" />
-                <span>{isEn ? "Auto-pauses on change" : "变了自动停"}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <SparkleIcon className="h-3.5 w-3.5 text-[#236c4e]" />
-                <span>{isEn ? "On-screen marks" : "手绘圈注"}</span>
-              </span>
-            </div>
-          </article>
-
-          {/* Tile 02 (5 cols): Dual-Brain Decision Slot, Usage & 1-Click Replay */}
-          <article
-            data-halo-frame="bento-02"
-            data-halo-hover-frame="true"
-            data-halo-frame-pad="6"
-            data-halo-frame-radius="24"
-            data-halo-frame-label-zh="已框选"
-            data-halo-frame-label-en="Selected"
-            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-5 sm:p-8"
-          >
-            <div>
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
-                  <CpuIcon className="h-3.5 w-3.5" />
-                  <span>02</span>
-                </span>
-                <span className="text-ink-muted">{isEn ? "Routing & Replay" : "双脑与轨迹"}</span>
-              </div>
-              <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
-                {dict.bentoSection.trajectoriesTitle}
-              </h3>
-              <p className="mt-2 text-[14.5px] leading-[1.68] text-ink-secondary">
-                {dict.bentoSection.trajectoriesDesc}
-              </p>
-            </div>
-
-            <div className="mt-7 flex flex-wrap items-center gap-2 font-mono text-[12px] text-ink-secondary">
-              <span className="text-ink">{isEn ? "Fast helper" : "快判搭档"}</span>
-              <span className="text-ink-muted">→</span>
-              <span className="text-ink">{isEn ? "1-click replay" : "一键重跑"}</span>
-              <span className="text-ink-muted">→</span>
-              <span className="font-medium text-[#236c4e]">{isEn ? "Reusable skill" : "存为常用技能"}</span>
-            </div>
-          </article>
-
-          {/* Tile 03 (5 cols): Restrained Proactive Help & Silence Budget */}
-          <article
-            data-halo-frame="bento-03"
-            data-halo-hover-frame="true"
-            data-halo-frame-pad="6"
-            data-halo-frame-radius="24"
-            data-halo-frame-label-zh="已框选"
-            data-halo-frame-label-en="Selected"
-            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-5 sm:p-8"
-          >
-            <div>
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
-                  <MicIcon className="h-3.5 w-3.5" />
-                  <span>03</span>
-                </span>
-                <span className="text-ink-muted">{isEn ? "Quiet Initiative" : "主动不打扰"}</span>
-              </div>
-              <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
-                {dict.bentoSection.safetyTitle}
-              </h3>
-              <p className="mt-2 text-[14.5px] leading-[1.68] text-ink-secondary">
-                {dict.bentoSection.safetyDesc}
-              </p>
-            </div>
-
-            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-ink-secondary">
-              <span>{isEn ? "Instant suggestions" : "点开即得建议"}</span>
-              <span className="text-ink-muted">·</span>
-              <span>{isEn ? "Auto-quiets if ignored" : "忽略自动安静"}</span>
-            </div>
-          </article>
-
-          {/* Tile 04 (7 cols): Minimal 4 Permissions + Hardware-Bound Vault */}
-          <article
-            data-halo-frame="bento-04"
-            data-halo-hover-frame="true"
-            data-halo-frame-pad="6"
-            data-halo-frame-radius="24"
-            data-halo-frame-label-zh="已框选"
-            data-halo-frame-label-en="Selected"
-            className="flex flex-col justify-between rounded-[22px] bg-white/64 p-7 backdrop-blur-xl transition-colors duration-200 hover:bg-white/76 md:col-span-7 sm:p-8"
-          >
-            <div>
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[#236c4e]">
-                  <ShieldIcon className="h-3.5 w-3.5" />
-                  <span>04</span>
-                </span>
-                <span className="font-mono text-ink-muted">4 / 4</span>
-              </div>
-              <h3 className="mt-4 text-[18px] font-semibold tracking-[-0.02em] text-ink">
-                {dict.bentoSection.permissionsTitle}
-              </h3>
-              <p className="mt-2 max-w-[52ch] text-[14.5px] leading-[1.68] text-ink-secondary">
-                {dict.bentoSection.permissionsDesc}
-              </p>
-            </div>
-
-            <div className="mt-7">
-              <div className="flex items-center gap-1.5" aria-hidden="true">
-                {[0, 1, 2, 3].map((i) => (
-                  <span
-                    key={i}
-                    className="h-[2.5px] flex-1 rounded-full bg-[#236c4e]/80"
-                  />
-                ))}
-              </div>
-              <p className="mt-2.5 text-[12.5px] text-ink-muted">
-                {isEn
-                  ? "Accessibility · Screen · Mic · Automation"
-                  : "辅助功能 · 录屏 · 麦克风 · 自动化"}
-              </p>
-            </div>
-          </article>
+              {tile.id === "privacyVault" ? (
+                <div className="mt-7">
+                  <div className="flex items-center gap-1.5" aria-hidden="true">
+                    {[0, 1, 2, 3].map((i) => (
+                      <span
+                        key={i}
+                        className="h-[2.5px] flex-1 rounded-full bg-[#236c4e]/85"
+                      />
+                    ))}
+                  </div>
+                  <p className="mt-2.5 text-[13px] text-ink-secondary">
+                    {dict.bentoSection.permissionsCaption}
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-secondary">
+                  {tile.details.map((detail, detailIdx) => (
+                    <span key={detail} className="inline-flex items-center gap-3">
+                      {detailIdx > 0 ? (
+                        <span aria-hidden="true" className="text-ink-muted">
+                          ·
+                        </span>
+                      ) : null}
+                      <span>{detail}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </article>
+          ))}
         </div>
       </div>
     </section>

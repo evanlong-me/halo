@@ -80,6 +80,15 @@ export function SiteFooter({ locale }: { locale: Locale }) {
                 <li>
                   <button
                     type="button"
+                    onClick={() => jumpToSection("showcase")}
+                    className="transition-colors duration-150 hover:text-ink"
+                  >
+                    {dict.nav.showcase}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
                     onClick={() => jumpToSection("architecture")}
                     className="transition-colors duration-150 hover:text-ink"
                   >

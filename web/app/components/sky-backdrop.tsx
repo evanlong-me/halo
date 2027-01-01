@@ -1,5 +1,4 @@
 "use client";
-/* eslint-disable @next/next/no-img-element */
 
 import { useEffect, useRef } from "react";
 import { usePageScroll } from "./page-scroll";
@@ -12,6 +11,7 @@ import { usePageScroll } from "./page-scroll";
  */
 export function SkyBackdrop({
   src,
+  hdrSrc,
   objectPosition = "center",
   driftVariant = "a",
   parallax = 20,
@@ -20,6 +20,7 @@ export function SkyBackdrop({
   priority = false,
 }: {
   src: string;
+  hdrSrc?: string;
   objectPosition?: "center" | "bottom" | "top";
   driftVariant?: "a" | "b";
   parallax?: number;
@@ -94,16 +95,21 @@ export function SkyBackdrop({
       className="pointer-events-none absolute inset-0 overflow-hidden select-none"
     >
       <div ref={layerRef} className="absolute -inset-6 will-change-transform">
-        <img
-          src={src}
-          alt=""
-          loading={priority ? "eager" : "lazy"}
-          decoding="async"
-          fetchPriority={priority ? "high" : "auto"}
-          className={`h-full w-full object-cover ${posCls} ${opacityClass} ${blurClass} ${
-            driftVariant === "a" ? "halo-sky-drift-a" : "halo-sky-drift-b"
-          }`}
-        />
+        <picture className="block h-full w-full">
+          {hdrSrc ? (
+            <source srcSet={hdrSrc} type="image/jpeg" media="(dynamic-range: high)" />
+          ) : null}
+          <img
+            src={src}
+            alt=""
+            loading={priority ? "eager" : "lazy"}
+            decoding="async"
+            fetchPriority={priority ? "high" : "auto"}
+            className={`halo-hdr-backdrop h-full w-full object-cover ${posCls} ${opacityClass} ${blurClass} ${
+              driftVariant === "a" ? "halo-sky-drift-a" : "halo-sky-drift-b"
+            }`}
+          />
+        </picture>
       </div>
       <div className="halo-sunlight-sweep pointer-events-none absolute inset-0" />
     </div>

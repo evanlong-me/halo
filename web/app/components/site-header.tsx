@@ -21,8 +21,8 @@ export function SiteHeader() {
       <div
         className={`pointer-events-auto mx-auto flex h-12 max-w-[1160px] items-center justify-between gap-2 rounded-full px-3 transition-[background-color,box-shadow,max-width,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] sm:h-13 sm:px-5 ${
           scrolled
-            ? "max-w-[820px] bg-white/82 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
-            : "bg-white/16 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.28)] backdrop-blur-xl"
+            ? "max-w-[880px] bg-white/84 text-ink shadow-[0_14px_38px_rgba(15,32,62,0.09),0_0_0_0.5px_rgba(17,24,39,0.08)] backdrop-blur-2xl"
+            : "bg-white/18 text-white shadow-[0_10px_30px_rgba(15,44,88,0.12),0_0_0_0.5px_rgba(255,255,255,0.32)] backdrop-blur-xl"
         }`}
       >
         <button
@@ -49,8 +49,8 @@ export function SiteHeader() {
 
         <nav
           aria-label="Primary"
-          className={`hidden shrink-0 items-center gap-6 text-[13.5px] md:flex ${
-            onSky ? "text-white/85" : "text-ink-secondary"
+          className={`hidden shrink-0 items-center gap-5 text-[13.5px] md:flex ${
+            onSky ? "text-white/90" : "text-ink-secondary"
           }`}
         >
           <button
@@ -61,6 +61,15 @@ export function SiteHeader() {
             }`}
           >
             {dict.nav.modes}
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement("showcase")}
+            className={`whitespace-nowrap transition-colors duration-150 ${
+              onSky ? "hover:text-white" : "hover:text-ink"
+            }`}
+          >
+            {dict.nav.showcase}
           </button>
           <button
             type="button"
